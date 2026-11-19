@@ -1,0 +1,52 @@
+{
+  "name": "xenowa",
+  "version": "1.0.0",
+  "description": "XenoWA - Professional WhatsApp Web Client with Power Tools",
+  "main": "main.js",
+  "author": "RK",
+  "license": "MIT",
+  "type": "commonjs",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "com.rk.xenowa",
+    "productName": "XenoWA",
+    "copyright": "Copyright © 2026 RK",
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "dir"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "XenoWA"
+    },
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*",
+      "src/**/*"
+    ]
+  },
+  "keywords": [
+    "xenowa",
+    "whatsapp",
+    "desktop",
+    "electron"
+  ],
+  "devDependencies": {
+    "electron": "^45.3.2",
+    "electron-builder": "^26.7.0"
+  }
+}

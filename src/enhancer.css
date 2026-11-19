@@ -1,0 +1,1046 @@
+/* ========================================================
+   RK WhatsApp Desktop - Enhancer Design System
+   Matches authentic WhatsApp Web 1:1 Dark Theme
+   ======================================================== */
+
+:root {
+  --rk-emerald: #00a884;
+  --rk-emerald-hover: #02906f;
+  --rk-dark-bg: #111b21;
+  --rk-panel-bg: #202c33;
+  --rk-hover-bg: #222e35;
+  --rk-active-bg: #2a3942;
+  --rk-border: rgba(134, 150, 160, 0.15);
+  --rk-text-primary: #e9edef;
+  --rk-text-secondary: #8696a0;
+  --rk-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+/* Header Action Button (Injected into WA Web Header) */
+.rk-header-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: #aebac1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  position: relative;
+  outline: none;
+}
+
+.rk-header-btn:hover {
+  background-color: var(--rk-hover-bg);
+  color: var(--rk-emerald);
+}
+
+.rk-header-btn svg {
+  width: 22px;
+  height: 22px;
+  fill: currentColor;
+}
+
+/* Enhancer Drawer / Modal */
+.rk-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 20, 26, 0.7);
+  backdrop-filter: blur(3px);
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: rkFadeIn 0.2s ease-out;
+}
+
+@keyframes rkFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.rk-modal-card {
+  width: 640px;
+  max-width: 95vw;
+  max-height: 88vh;
+  background-color: #111b21;
+  border-radius: 10px;
+  border: 1px solid rgba(134, 150, 160, 0.2);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.6);
+  color: var(--rk-text-primary);
+  font-family: var(--rk-font);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: rkSlideUp 0.18s ease-out;
+}
+
+@keyframes rkSlideUp {
+  from { transform: translateY(12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.rk-modal-header {
+  padding: 14px 20px;
+  background-color: #202c33;
+  border-bottom: 1px solid rgba(134, 150, 160, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rk-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #e9edef;
+  letter-spacing: 0.3px;
+}
+
+.rk-modal-title img {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.xenowa-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Bilingual Language Toggle (ID | EN) */
+.xenowa-lang-switch {
+  display: inline-flex;
+  background-color: #111b21;
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  border-radius: 14px;
+  padding: 2px;
+}
+
+.xenowa-lang-btn {
+  background: transparent;
+  border: none;
+  color: #8696a0;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.xenowa-lang-btn:hover {
+  color: #e9edef;
+}
+
+.xenowa-lang-btn.active {
+  background-color: var(--rk-emerald);
+  color: #111b21;
+}
+
+.rk-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--rk-text-secondary);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.rk-close-btn:hover {
+  color: var(--rk-text-primary);
+  background-color: var(--rk-active-bg);
+}
+
+.rk-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background-color: #111b21;
+}
+
+/* Native WhatsApp Web Settings Section & Flat Rows */
+.xenowa-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rk-emerald);
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  margin-top: 10px;
+  margin-bottom: 2px;
+  padding-left: 2px;
+}
+
+.xenowa-setting-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 4px;
+  border-bottom: 1px solid rgba(134, 150, 160, 0.12);
+  gap: 14px;
+}
+
+.xenowa-setting-item:last-child {
+  border-bottom: none;
+}
+
+.xenowa-setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+}
+
+.xenowa-setting-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #e9edef;
+}
+
+.xenowa-setting-desc {
+  font-size: 12px;
+  color: #8696a0;
+  line-height: 1.35;
+}
+
+/* Sleek Integrated Direct Chat Input */
+.xenowa-direct-chat-box {
+  display: flex;
+  align-items: center;
+  background-color: #202c33;
+  border: 1px solid rgba(134, 150, 160, 0.2);
+  border-radius: 8px;
+  padding: 3px 4px 3px 12px;
+  transition: border-color 0.15s ease;
+}
+
+.xenowa-direct-chat-box:focus-within {
+  border-color: var(--rk-emerald);
+}
+
+.xenowa-direct-chat-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #e9edef;
+  font-size: 13.5px;
+}
+
+.xenowa-direct-chat-btn {
+  background-color: var(--rk-emerald);
+  color: #111b21;
+  border: none;
+  padding: 7px 14px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.xenowa-direct-chat-btn:hover {
+  background-color: var(--rk-emerald-hover);
+}
+
+/* Clean Toggle Switch (Matching WhatsApp Web) */
+.rk-switch {
+  position: relative;
+  display: inline-block;
+  width: 38px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.rk-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.rk-slider {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background-color: #3b4a54;
+  transition: 0.18s ease;
+  border-radius: 20px;
+}
+
+.rk-slider:before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: #e9edef;
+  transition: 0.18s ease;
+  border-radius: 50%;
+}
+
+input:checked + .rk-slider {
+  background-color: var(--rk-emerald);
+}
+
+input:checked + .rk-slider:before {
+  transform: translateX(18px);
+}
+
+/* Action Inputs & Buttons */
+.rk-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rk-input-group label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--rk-text-secondary);
+}
+
+.rk-text-input {
+  width: 100%;
+  padding: 8px 12px;
+  background-color: #202c33;
+  border: 1px solid rgba(134, 150, 160, 0.2);
+  border-radius: 6px;
+  color: var(--rk-text-primary);
+  font-size: 13.5px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.rk-text-input:focus {
+  border-color: var(--rk-emerald);
+}
+
+.rk-btn-primary {
+  background-color: var(--rk-emerald);
+  color: #111b21;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.rk-btn-primary:hover {
+  background-color: var(--rk-emerald-hover);
+}
+
+.rk-btn-secondary {
+  background-color: transparent;
+  color: var(--rk-text-primary);
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  padding: 7px 14px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.rk-btn-secondary:hover {
+  background-color: var(--rk-hover-bg);
+}
+
+/* View Once Replay Button Overlay on Media Bubble */
+.rk-vo-button {
+  background: rgba(0, 168, 132, 0.2);
+  border: 1px solid var(--rk-emerald);
+  color: var(--rk-emerald);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  transition: all 0.15s ease;
+}
+
+.rk-vo-button:hover {
+  background: var(--rk-emerald);
+  color: #111b21;
+}
+
+/* Privacy Screen / PIN Lock Overlay */
+.rk-lock-screen {
+  position: fixed;
+  inset: 0;
+  background-color: #0b141a;
+  z-index: 999999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--rk-font);
+  color: var(--rk-text-primary);
+  user-select: none;
+}
+
+.rk-lock-icon-circle {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: rgba(0, 168, 132, 0.12);
+  border: 1px solid rgba(0, 168, 132, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20px;
+}
+
+.rk-lock-icon-circle svg {
+  width: 36px;
+  height: 36px;
+  fill: var(--rk-emerald);
+}
+
+.rk-lock-title {
+  font-size: 20px;
+  font-weight: 500;
+  margin-bottom: 6px;
+}
+
+.rk-lock-subtitle {
+  font-size: 13.5px;
+  color: var(--rk-text-secondary);
+  margin-bottom: 24px;
+}
+
+.rk-pin-dots {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 28px;
+}
+
+.rk-pin-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--rk-emerald);
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.rk-pin-dot.filled {
+  background-color: var(--rk-emerald);
+}
+
+.rk-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 72px);
+  gap: 14px;
+}
+
+.rk-key-btn {
+  width: 72px;
+  height: 52px;
+  border-radius: 10px;
+  background-color: var(--rk-panel-bg);
+  border: 1px solid var(--rk-border);
+  color: var(--rk-text-primary);
+  font-size: 20px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.1s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rk-key-btn:hover {
+  background-color: var(--rk-active-bg);
+  border-color: var(--rk-emerald);
+}
+
+/* Stealth Privacy Classes (Active when enabled) */
+.rk-blur-contacts header [role="button"] img,
+.rk-blur-contacts div[data-testid="cell-frame-title"] {
+  filter: blur(6px) !important;
+  transition: filter 0.2s ease !important;
+}
+
+.rk-blur-contacts header [role="button"]:hover img,
+.rk-blur-contacts div[data-testid="cell-frame-title"]:hover {
+  filter: none !important;
+}
+
+.rk-blur-messages div[data-testid="msg-container"] span.selectable-text {
+  filter: blur(5px) !important;
+  transition: filter 0.2s ease !important;
+}
+
+.rk-blur-messages div[data-testid="msg-container"]:hover span.selectable-text {
+  filter: none !important;
+}
+
+.rk-blur-media div[data-testid="msg-container"] img,
+.rk-blur-media div[data-testid="msg-container"] video {
+  filter: blur(12px) !important;
+  transition: filter 0.2s ease !important;
+}
+
+.rk-blur-media div[data-testid="msg-container"]:hover img,
+.rk-blur-media div[data-testid="msg-container"]:hover video {
+  filter: none !important;
+}
+
+/* Multi-Language Code Block Highlighting */
+.rk-code-block {
+  background-color: #0d1117 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 6px !important;
+  padding: 10px 14px !important;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace !important;
+  font-size: 13px !important;
+  line-height: 1.5 !important;
+  color: #c9d1d9 !important;
+  overflow-x: auto !important;
+  position: relative !important;
+}
+
+.rk-hl-keyword { color: #ff7b72; font-weight: 600; }
+.rk-hl-string { color: #a5d6ff; }
+.rk-hl-number { color: #79c0ff; }
+.rk-hl-comment { color: #8b949e; font-style: italic; }
+
+/* ========================================================
+   Tabs System for RK Settings & Autotext Manager
+   ======================================================== */
+.rk-modal-tabs {
+  display: flex;
+  background-color: #202c33;
+  border-bottom: 1px solid rgba(134, 150, 160, 0.15);
+  padding: 0 16px;
+  gap: 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+
+.rk-modal-tabs::-webkit-scrollbar {
+  height: 3px;
+}
+
+.rk-modal-tabs::-webkit-scrollbar-thumb {
+  background: rgba(134, 150, 160, 0.2);
+}
+
+.rk-tab-button {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #8696a0;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 11px 16px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rk-tab-button:hover {
+  color: #e9edef;
+}
+
+.rk-tab-button.active {
+  color: var(--rk-emerald);
+  border-bottom-color: var(--rk-emerald);
+}
+
+.rk-tab-pane {
+  display: none;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rk-tab-pane.active {
+  display: flex;
+}
+
+.rk-autotext-editor-card {
+  background-color: var(--rk-dark-bg);
+  border: 1px solid var(--rk-border);
+  border-radius: 8px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rk-autotext-editor-card.hidden {
+  display: none;
+}
+
+.rk-autotext-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  flex: 1;
+}
+
+.rk-autotext-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rk-action-icon-btn {
+  background: transparent;
+  border: 1px solid var(--rk-border);
+  color: var(--rk-text-secondary);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rk-action-icon-btn:hover {
+  background-color: var(--rk-hover-bg);
+  color: var(--rk-text-primary);
+  border-color: var(--rk-emerald);
+}
+
+.rk-action-icon-btn.delete:hover {
+  border-color: #f15c6d;
+  color: #f15c6d;
+  background-color: rgba(241, 92, 109, 0.1);
+}
+
+.rk-status-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--rk-emerald);
+  color: #111b21;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.rk-status-download-btn:hover {
+  background: var(--rk-emerald-hover);
+  transform: translateY(-1px);
+}
+
+.rk-status-download-btn:active {
+  transform: translateY(1px);
+}
+
+.rk-status-download-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
+
+/* ========================================================
+   Online & Typing Real-Time Toast Notifications
+   ======================================================== */
+.rk-toast-container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 999999;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.rk-toast {
+  pointer-events: auto;
+  min-width: 260px;
+  max-width: 360px;
+  background: #202c33;
+  border: 1px solid var(--rk-border);
+  border-radius: 10px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  animation: rkToastSlideIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.rk-toast.hiding {
+  transform: translateX(120%);
+  opacity: 0;
+}
+
+@keyframes rkToastSlideIn {
+  from { transform: translateX(100%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.rk-toast-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.rk-toast-icon.online {
+  background: rgba(0, 168, 132, 0.15);
+  color: var(--rk-emerald);
+}
+
+.rk-toast-icon.typing {
+  background: rgba(83, 189, 235, 0.15);
+  color: #53bdeb;
+}
+
+.rk-toast-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rk-toast-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+
+.rk-toast-subtitle {
+  font-size: 12px;
+  color: var(--rk-text-secondary);
+}
+
+.rk-vn-download-btn {
+  background: transparent;
+  border: 1px solid var(--rk-border);
+  color: var(--rk-text-secondary);
+  border-radius: 12px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.15s ease;
+}
+
+.rk-vn-download-btn:hover {
+  background: rgba(0, 168, 132, 0.15);
+  border-color: var(--rk-emerald);
+  color: var(--rk-emerald);
+}
+
+.rk-vn-download-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+/* ========================================================
+   Smart Chat Filters (Semua, Belum Dibaca, Grup, Pribadi)
+   ======================================================== */
+.rk-chat-filters-bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  background-color: var(--rk-dark-bg);
+  border-bottom: 1px solid var(--rk-border);
+  gap: 6px;
+  overflow-x: auto;
+  user-select: none;
+}
+
+.rk-filter-pill-btn {
+  background-color: var(--rk-panel-bg);
+  color: var(--rk-text-secondary);
+  border: 1px solid var(--rk-border);
+  border-radius: 16px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rk-filter-pill-btn:hover {
+  background-color: var(--rk-hover-bg);
+  color: var(--rk-text-primary);
+}
+
+.rk-filter-pill-btn.active {
+  background-color: rgba(0, 168, 132, 0.2);
+  color: var(--rk-emerald);
+  border-color: var(--rk-emerald);
+  font-weight: 600;
+}
+
+.rk-checker-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.rk-checker-badge.valid {
+  background: rgba(0, 168, 132, 0.15);
+  color: var(--rk-emerald);
+}
+
+.rk-checker-badge.invalid {
+  background: rgba(241, 92, 109, 0.15);
+  color: #f15c6d;
+}
+
+.rk-checker-result-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background-color: #202c33;
+  border: 1px solid rgba(134, 150, 160, 0.2);
+  border-radius: 6px;
+  color: var(--rk-text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  padding: 8px;
+  resize: vertical;
+  height: 100px;
+  outline: none;
+}
+
+.rk-checker-result-textarea:focus {
+  border-color: var(--rk-emerald);
+}
+
+/* ========================================================
+   Multi-Account Switcher & Profile Badge
+   ======================================================== */
+.xenowa-profile-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.xenowa-profile-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background-color: rgba(134, 150, 160, 0.12);
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  color: var(--rk-text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.xenowa-profile-pill:hover {
+  background-color: rgba(0, 168, 132, 0.15);
+  border-color: var(--rk-emerald);
+  color: var(--rk-emerald);
+}
+
+.xenowa-profile-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 6px;
+  background-color: #202c33;
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  min-width: 180px;
+  z-index: 10000;
+  overflow: hidden;
+  display: none;
+}
+
+.xenowa-profile-menu.open {
+  display: block;
+  animation: rkSlideUp 0.15s ease-out;
+}
+
+.xenowa-profile-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  color: var(--rk-text-primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.xenowa-profile-item:hover {
+  background-color: #111b21;
+  color: var(--rk-emerald);
+}
+
+.xenowa-profile-item.active {
+  color: var(--rk-emerald);
+  font-weight: 600;
+}
+
+/* ========================================================
+   Contact & Group Exporter Suite
+   ======================================================== */
+.rk-export-card {
+  background-color: #111b21;
+  border: 1px solid rgba(134, 150, 160, 0.18);
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.rk-export-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #e9edef;
+  margin-bottom: 4px;
+}
+
+.rk-export-desc {
+  font-size: 12.5px;
+  color: #8696a0;
+  margin-bottom: 12px;
+  line-height: 1.4;
+}
+
+.rk-export-preview-box {
+  background-color: #202c33;
+  border: 1px solid rgba(134, 150, 160, 0.2);
+  border-radius: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 10px 0;
+}
+
+.rk-export-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.rk-export-preview-table th {
+  text-align: left;
+  padding: 7px 10px;
+  background-color: rgba(11, 20, 26, 0.6);
+  color: #8696a0;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(134, 150, 160, 0.2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.rk-export-preview-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(134, 150, 160, 0.1);
+  color: #e9edef;
+  white-space: nowrap;
+}
+
+.rk-export-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+/* ========================================================
+   Keyword Auto-Responder Suite
+   ======================================================== */
+.rk-autoreply-form {
+  background-color: #111b21;
+  border: 1px solid rgba(134, 150, 160, 0.18);
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.rk-autoreply-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.rk-autoreply-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background-color: #111b21;
+  border: 1px solid rgba(134, 150, 160, 0.18);
+  border-radius: 6px;
+  gap: 12px;
+}
+
+.rk-autoreply-keyword {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rk-emerald);
+  background: rgba(0, 168, 132, 0.12);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+
+.rk-autoreply-text {
+  font-size: 12.5px;
+  color: #e9edef;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rk-match-pill {
+  font-size: 11px;
+  color: #8696a0;
+  border: 1px solid rgba(134, 150, 160, 0.25);
+  padding: 2px 6px;
+  border-radius: 3px;
+}
