@@ -1,13 +1,16 @@
-# XenoWA 2.4
+<div align="center">
+  <img src="assets/icon.png" alt="XenoWA Logo" width="128" height="128">
+  <h1>XenoWA</h1>
+  <p><strong>Hardened, Modular Multi-Account WhatsApp Web Desktop Client (Electron)</strong></p>
 
-**Hardened, Modular Multi-Account WhatsApp Web Desktop Client (Electron)**
+  [![Version](https://img.shields.io/badge/Version-2.4.0-00a884)](package.json)
+  [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows)](https://microsoft.com/windows)
+  [![Electron](https://img.shields.io/badge/Framework-Electron%2045.3-47848F?logo=electron)](https://www.electronjs.org/)
+  [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs)](https://nodejs.org)
+  [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+</div>
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows)](https://microsoft.com/windows)
-[![Electron](https://img.shields.io/badge/Framework-Electron%2045.3-47848F?logo=electron)](https://www.electronjs.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=nodedotjs)](https://nodejs.org)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-
-XenoWA adalah desktop client WhatsApp Web berbasis Electron dengan isolasi sesi multi-akun, keamanan proses utama yang diperketat, arsitektur modular yang mudah dipelihara, dan utilitas produktivitas yang jujur (tanpa gimmick atau klaim palsu).
+XenoWA adalah desktop client WhatsApp Web berbasis Electron dengan isolasi sesi multi-akun, keamanan proses utama yang diperketat, arsitektur modular yang mudah dipelihara, dan utilitas produktivitas yang jujur — **tanpa gimmick, tanpa klaim palsu**.
 
 ---
 
@@ -15,45 +18,50 @@ XenoWA adalah desktop client WhatsApp Web berbasis Electron dengan isolasi sesi 
 
 ### 1. Keamanan & Stabilitas Electron
 * **Single Instance Lock**: Mencegah bentrok sesi dan duplikasi ikon tray saat aplikasi dibuka dua kali.
-* **Validasi Origin IPC & URL Ketat**: Setiap IPC handler memverifikasi origin `https://web.whatsapp.com`, `will-navigate` dan `shell.openExternal` memvalidasi skema protokol, serta `downloadURL` memvalidasi `https:`, `http:`, `blob:https://...whatsapp...`, dan `data:image/`.
+* **Validasi Origin IPC & URL Ketat**: Setiap IPC handler memverifikasi origin `https://web.whatsapp.com`, `will-navigate` dan `shell.openExternal` memvalidasi skema `http:`/`https:`, serta `downloadURL` membatasi hanya `https:`, `http:`, `blob:https://...whatsapp...`, dan `data:image/`.
 * **Renderer Sandboxed**: `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`.
-* **Recovery Crash & Offline**: Handler `render-process-gone` menawarkan dialog *Muat Ulang*, halaman offline otomatis (`did-fail-load`), dan fallback tampil jendela 3 detik agar tidak pernah terjebak tersembunyi.
-* **Deduplikasi CSS Injection**: Melacak CSS key per jendela (`removeInsertedCSS`) agar reload berulang tidak menumpuk stylesheet.
-* **Persistensi Ukuran Jendela & Zoom**: Menyimpan posisi, ukuran (anti-offscreen), dan skala zoom (`Ctrl + +/-/0`) per profil.
-* **Kontrol Desktop Lengkap**: *Always on Top* (juga tersedia di menu tray), *Launch at Login*, toggle *Hardware Acceleration (GPU)*, pilihan bahasa spellcheck (`id,en-US`, `id`, `en-US`), badge unread taskbar (`app.setBadgeCount`), dan menu klik kanan native.
+* **Recovery Crash & Offline**: Dialog *Muat Ulang* pada `render-process-gone`, halaman offline otomatis (`did-fail-load`) dengan tombol coba lagi ke `https://web.whatsapp.com`, serta fallback tampil jendela 3 detik agar tidak pernah terjebak tersembunyi.
+* **Aset Tray Unpacked (`asarUnpack`)**: Ikon `.ico`/`.png` di-unpack ke `app.asar.unpacked/assets/` dan dimuat via `nativeImage` agar tray, notifikasi, dan shortcut selalu tampil tajam di Windows.
+* **Deduplikasi CSS Injection**: Melacak CSS key per jendela (`removeInsertedCSS`) agar reload tidak menumpuk stylesheet.
+* **Kontrol Desktop Lengkap**: *Always on Top* (sinkron dengan menu tray), *Launch at Login*, toggle *Hardware Acceleration (GPU)*, skala zoom per profil (`0.5x`–`2.5x`), pilihan bahasa spellcheck (`id,en-US`, `id`, `en-US`), badge unread taskbar, dan menu klik kanan native.
 
 ### 2. Multi-Akun & System Tray
-* Mendukung hingga 6 profil terisolasi dengan **Tambah**, **Ubah Nama**, **Buka**, dan **Hapus** profil tambahan langsung dari tab Desktop.
-* Seluruh perubahan profil tersinkron instan ke judul jendela dan menu tray.
-* Tooltip tray dan badge taskbar menampilkan total pesan belum dibaca.
+* Mendukung hingga **6 profil terisolasi** dengan **Tambah**, **Ubah Nama**, **Buka**, pilih profil **Saat Mulai** (*startup*), **Reset Sesi** (logout & scan ulang QR per profil), dan **Hapus** profil tambahan (termasuk pembersihan `window-state.json`).
+* Perubahan profil langsung tersinkron ke judul jendela, tooltip tray, dan menu tray.
+* Dropdown profil di header juga menyediakan akses cepat ke *Pengaturan XenoWA*, *Command Palette*, dan *Kunci Layar*.
 
 ### 3. Privasi & Keamanan Layar
-* **Privacy Blur Independen**: Tiga toggle terpisah untuk menyamarkan **Nama & Foto Kontak**, **Isi Pesan**, dan **Foto & Video** (`Ctrl + Shift + B`).
-* **PIN Lock SHA-256**: PIN 4-digit disimpan menggunakan **SHA-256 + salt acak** (migrasi otomatis dari plaintext lama), dilengkapi **brute-force cooldown** (5 gagal = tunggu 30 detik), **idle auto-lock**, `Ctrl + Shift + L`, dan *Kunci Semua Akun*.
+* **Privacy Blur Independen**: Tiga toggle terpisah untuk menyamarkan **Nama & Foto Kontak**, **Isi Pesan**, dan **Foto & Video** (shortcut cepat: `Ctrl + Shift + B`).
+* **PIN Lock SHA-256**: PIN 4-digit disimpan sebagai **hash SHA-256 + salt acak** (migrasi otomatis dari plaintext lama), dilengkapi **brute-force cooldown** (5 gagal = tunggu 30 detik), **idle auto-lock** (`1`, `5`, `15`, `30`, `60` menit), `Ctrl + Shift + L`, tombol kunci cepat di header modal, dan *Kunci Semua Akun*.
 
 ### 4. Produktivitas & Mini CRM Lokal
-* **Multi-Akun & Reset Sesi**: Tambah (maks. 6), ubah nama, pilih profil **Saat Mulai** (*startup*), **Reset Sesi** (logout & scan ulang QR per profil), atau hapus profil tambahan beserta pembersihan `window-state.json`.
-* **Catatan Kontak & Pengingat Lokal (Tab Catatan)**: Simpan catatan tindak lanjut dan label (`Umum`, `VIP`, `Follow Up`, `Menunggu`, `Lunas`), autofill dari chat aktif, pencarian/filter, ekspor CSV, serta **Pengingat Lokal Desktop** (notifikasi sistem saat aplikasi aktif, bukan penjadwalan server).
-* **Bulk Sender & Number Checker Re-attachable**: State job, progres, log, dan hasil tetap tersimpan & terhubung live meskipun modal ditutup dan dibuka kembali, disertai guard anti *double-start*, **Preset Pesan Siaran**, deduplikasi, impor TXT/CSV, laporan CSV, klasifikasi jujur 3 status, dan floating progress pill.
-* **Auto-Responder Draft-Safe**: Melindungi draf yang sedang diketik pengguna (melewati auto-reply bila composer tidak kosong), memverifikasi ulang chat aktif sebelum menekan kirim, mengabaikan riwayat lama & grup, serta mencatat jumlah pemakaian (`hits`) per aturan.
-* **Status Downloader & Voice Note**: Memilih media terbesar di status viewer (menghindari thumbnail avatar) dan mengunci ulang kecepatan Voice Note (`1x`–`3x`) pada event `play`.
-* **Reset Total Setelan**: Mengembalikan seluruh setelan/data XenoWA ke bawaan tanpa menghapus sesi login WhatsApp.
-* **Autotext Cepat (`/`)**: Navigasi keyboard penuh (`Panah`, `Tab`, `Enter`, `Esc`), hanya mengganti token `/shortcut` terakhir, mendukung variabel `{tanggal}`/`{waktu}`, pencarian, deteksi duplikat, dan impor/ekspor JSON.
-* **Direct Chat Cerdas**: Preset kode negara (`+62`, `+60`, `+65`, `+1`, `+44`, `+91`, `+81`, `+61`) atau kustom + riwayat 10 nomor terakhir sebagai chip cepat.
-* **Kontrol Kecepatan & Unduh Voice Note**: Mengatur `playbackRate` audio langsung (`1x`–`3x`) + kecepatan default + tombol unduh file audio.
-* **Filter Kategori Chat**: Bilah `Semua`, `Belum Dibaca`, `Grup`, dan `Pribadi` dengan penghitung live otomatis (tidak mengganggu pencarian native WhatsApp).
+* **Quick Command Palette (`Ctrl + Shift + K`)**: Lompat cepat ke tab mana pun, ganti profil, toggle sensor privasi, kunci layar, atau jalankan diagnostik selector DOM.
+* **Catatan Kontak & Pengingat Lokal (Tab Catatan)**: Simpan catatan tindak lanjut dan label (`Umum`, `VIP`, `Follow Up`, `Menunggu`, `Lunas`), autofill dari chat aktif, pencarian/filter, ekspor CSV, serta **Pengingat Lokal Desktop** dengan preset waktu cepat (`+15m`, `+1j`, `+3j`, `Besok 09:00`).
+* **Autotext Cepat (`/`)**: Navigasi keyboard penuh (`Panah`, `Tab`, `Enter`, `Esc`), hanya mengganti token `/shortcut` terakhir, mendukung variabel `{hari}`, `{tanggal}`, `{waktu}`, pencarian, deteksi duplikat, dan impor/ekspor JSON.
+* **Direct Chat Cerdas**: Preset kode negara (`+62`, `+60`, `+65`, `+1`, `+44`, `+91`, `+81`, `+61`) atau input kustom + riwayat 10 nomor terakhir sebagai chip cepat.
+* **Kontrol Kecepatan & Unduh Voice Note**: Mengatur `playbackRate` audio langsung (`1x`, `1.25x`, `1.5x`, `2x`, `2.5x`, `3x`), mengunci ulang kecepatan pada event `play`, kecepatan bawaan, dan tombol unduh audio.
+* **Status Downloader**: Memilih elemen `<video>`/`<img>` terbesar di status viewer (menghindari thumbnail avatar kecil) dengan tombol unduh blob-safe.
+* **Filter Kategori Chat**: Bilah `Semua`, `Belum Dibaca`, `Grup`, dan `Pribadi` dengan penghitung live otomatis (non-destruktif terhadap pencarian native WhatsApp).
 * **Pewarnaan Kode Single-Pass**: Membedakan blok `<pre>`/multi-baris (dengan tombol *Salin*) dan potongan inline `<code>` tanpa merusak tag HTML.
 
-### 5. Alat Kerja & Diagnostik
-* **Bulk Sender & Number Checker**: Deduplikasi otomatis, impor TXT/CSV, pratinjau spintax/variabel, pesan multi-baris, statistik *Terkirim/Gagal/Sisa*, batas log 300 baris agar tetap ringan, laporan CSV (dengan batas array 5000 baris), klasifikasi jujur 3 status (*Valid*, *Tidak Terdaftar*, *Timeout/Tidak Pasti*), serta **floating progress pill** saat modal ditutup.
-* **Auto-Responder**: Mengabaikan riwayat lama saat ganti obrolan, berhenti selama Bulk/Checker berjalan, memverifikasi ulang chat aktif & status grup sebelum menekan kirim (mencegah salah kirim), tipe cocok `contains`/`exact`/`startsWith`/`word`, multi keyword (koma), dan **simulator uji aturan**.
-* **Ekspor Kontak**: Filter pencarian hasil, CSV (UTF-8 BOM + proteksi formula injection), TXT, vCard (`.vcf`), salin clipboard, dan transfer satu klik.
-* **Cadangkan, Gabungkan, atau Pulihkan JSON**: Mendukung mode *Ganti Semua* maupun *Gabungkan Cadangan* untuk Autotext, Auto-Reply, Catatan Kontak, dan riwayat Direct Chat.
-* **Diagnostik Selector DOM**: Memeriksa secara langsung apakah selector WhatsApp Web yang dipakai XenoWA terlihat di sesi aktif, lengkap dengan tombol *Salin Laporan*.
+### 5. Alat Kerja, Backup & Diagnostik
+* **Bulk Sender Re-attachable & Personalisasi**: Mendukung input nomor biasa maupun `nomor,nama` / `nama|nomor` / `nomor;nama` (otomatis melewati header CSV), variabel `{nama}`, `{nomor}`, `{hari}`, `{tanggal}`, `{waktu}`, spintax `{Halo|Hai}`, **Preset Pesan Siaran** (maks. 50), deduplikasi otomatis, impor TXT/CSV, statistik *Terkirim/Gagal/Sisa*, batas log 300 baris, laporan CSV (termasuk kolom `Name`), guard anti *double-start*, dan **floating progress pill** saat modal ditutup.
+* **Number Checker (3 Status Jujur)**: Memisahkan hasil menjadi **Valid**, **Tidak Terdaftar**, dan **Timeout/Tidak Pasti** (tidak lagi menganggap timeout sebagai valid), lengkap dengan ekspor CSV dan transfer satu klik ke Bulk Sender.
+* **Auto-Responder Draft-Safe**: Melindungi draf pengguna (melewati balasan otomatis jika composer tidak kosong), mengabaikan riwayat lama saat ganti obrolan, berhenti selama Bulk/Checker berjalan, memverifikasi ulang chat aktif & status grup sebelum menekan kirim, mendukung multi keyword (koma), tipe cocok `contains`/`exact`/`startsWith`/`word`, statistik pemakaian (`hits`), serta **simulator uji aturan**.
+* **Ekspor Kontak**: Filter pencarian hasil, **CSV (UTF-8 BOM + proteksi formula injection)**, **TXT**, **vCard (`.vcf`)**, salin clipboard, dan transfer satu klik.
+* **Backup, Merge, Restore & Reset**: Cadangkan ke JSON, pulihkan dengan mode **Ganti Semua** atau **Gabungkan Cadangan** (validasi skema ketat anti *prototype pollution*), atau **Reset Semua Setelan XenoWA** tanpa menghapus sesi login WhatsApp.
+* **Diagnostik Selector DOM**: Memeriksa secara langsung visibilitas selector WhatsApp Web yang dipakai XenoWA di sesi aktif, lengkap dengan tombol *Salin Laporan*.
 
-### 6. Catatan Teknis Jujur (Batasan Protokol)
-* **Ghost Mode / Block Status Read Receipt**: Tidak disertakan karena WhatsApp Web menggunakan frame biner terenkripsi (Noise/protobuf) sehingga intersepsi string JSON WebSocket tidak pernah bekerja.
-* **View-Once Media**: Hanya menampilkan tombol pratinjau/simpan saat penanda view-once terdeteksi dan media benar-benar tersedia di DOM aktif.
+### 6. UI/UX
+* Adaptasi otomatis tema **Dark & Light** mengikuti WhatsApp Web.
+* Antarmuka **bilingual penuh (ID / EN)** dengan paritas key 100% dan pelestarian input saat ganti bahasa.
+* Badge versi (`v2.4.0`), badge jumlah pada tab (`Autotext`, `Catatan`, `Auto-Reply`), indikator live dot saat Bulk/Checker berjalan, status footer Auto-Reply, serta ring `:focus-visible` untuk navigasi keyboard.
+* Nol pemanggilan `alert()` / `confirm()` / `prompt()` blocking — semua memakai toast dan dialog kustom non-blocking.
+
+### 7. Catatan Teknis Jujur (Batasan Protokol)
+* **Ghost Mode / Block Status Read Receipt**: Tidak disertakan karena WhatsApp Web menggunakan frame biner terenkripsi (Noise/protobuf), sehingga intersepsi string JSON WebSocket tidak pernah bekerja.
+* **View-Once Media**: Hanya menampilkan tombol pratinjau/simpan saat penanda view-once terdeteksi dan media benar-benar tersedia di DOM aktif. Media yang kedaluwarsa atau ditahan server WhatsApp tidak dapat diambil.
+* **Pengingat Lokal**: Berjalan sebagai notifikasi desktop selama aplikasi XenoWA aktif di layar atau system tray (bukan penjadwalan server saat komputer mati).
 
 ---
 
@@ -73,16 +81,19 @@ XenoWA adalah desktop client WhatsApp Web berbasis Electron dengan isolasi sesi 
 
 ```text
 XenoWA/
-├── assets/                  # Ikon aplikasi dan logo
-├── lib/                     # Modul keamanan, window state, dan config store (Electron main)
+├── assets/                  # Ikon aplikasi (icon.png, icon.ico, logo_b64.txt)
+├── lib/
+│   ├── config-store.js      # Persistensi atomik profil, zoom, & preferensi desktop
+│   ├── security.js          # Validasi URL/protokol/IPC, UA dinamis, sanitasi profil
+│   └── window-state.js      # Persistensi posisi/ukuran jendela anti-offscreen
 ├── scripts/
 │   ├── build-enhancer.js    # Bundler zero-dependency (src/modules -> src/enhancer.js)
 │   └── check.js             # Validasi sintaks seluruh berkas JS
 ├── src/
-│   ├── modules/             # Kode sumber modular enhancer (01-core .. 07-modal-and-init)
+│   ├── modules/             # Sumber modular (01-core .. 07-modal-and-init)
 │   ├── enhancer.css         # Design system lengkap (Dark & Light theme)
-│   └── enhancer.js          # Hasil bundle (dihasilkan oleh `npm run build`)
-├── tests/                   # Unit test otomatis berbasis Node `node:test`
+│   └── enhancer.js          # Hasil bundle (dibangun oleh `npm run build`)
+├── tests/                   # 33 unit & consistency test berbasis `node:test`
 ├── main.js                  # Entry point Electron
 ├── preload.js               # IPC bridge terisolasi dengan unsubscribe handler
 ├── package.json
@@ -92,15 +103,16 @@ XenoWA/
 
 ---
 
-## Perintah Pengembangan
+## Instalasi & Perintah Pengembangan
 
 ```bash
 npm install     # Pasang dependensi (electron, electron-builder)
 npm run build   # Gabungkan src/modules/ menjadi src/enhancer.js
-npm run check   # Validasi sintaks seluruh berkas JavaScript
-npm test        # Jalankan seluruh unit test otomatis
+npm run check   # Validasi sintaks seluruh berkas JavaScript (18/18)
+npm test        # Jalankan seluruh unit & consistency test (33/33)
 npm start       # Build & jalankan XenoWA
-npm run dist    # Build & kemas installer Windows (.exe)
+npm run pack    # Build folder aplikasi unpacked di dist/win-unpacked/
+npm run dist    # Build & kemas installer Windows (.exe) di dist/
 ```
 
 ---
