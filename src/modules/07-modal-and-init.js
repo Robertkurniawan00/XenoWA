@@ -28,7 +28,8 @@
         'rkBlastNumbers', 'rkBlastMessage', 'rkBlastPresetName', 'rkCheckerInputNumbers',
         'rkAutotextSearch', 'rkNotesSearch', 'rkExportSearch',
         'rkNoteContactInput', 'rkNotePhoneInput', 'rkNoteTextInput',
-        'rkInputRuleKeyword', 'rkInputRuleReplyText', 'rkAutoReplyTestInput'
+        'rkInputRuleKeyword', 'rkInputRuleReplyText', 'rkAutoReplyTestInput',
+        'rkToolSetA', 'rkToolSetB', 'rkToolFmtInput', 'rkToolWaMePhone', 'rkToolWaMeText'
       ];
       const savedValues = {};
       preservedIds.forEach((id) => {
@@ -94,6 +95,7 @@
       { id: 'tab_features', label: `${t.title} — ${t.tabs.general}`, keywords: 'features settings fitur', shortcut: 'Ctrl+Shift+S', run: () => openSettingsModal('featuresTab') },
       { id: 'tab_autotext', label: t.tabs.autotext, keywords: 'quick reply template /', run: () => openSettingsModal('autotextTab') },
       { id: 'tab_notes', label: `${t.tabs.notes} & ${t.notes.remindersTitle}`, keywords: 'crm catatan reminder follow up', run: () => openSettingsModal('notesTab') },
+      { id: 'tab_tools', label: t.tabs.tools, keywords: 'tools alat set diff formatter url clean split wa.me extractor', run: () => openSettingsModal('toolsTab') },
       { id: 'tab_blast', label: t.tabs.blast, keywords: 'bulk sender broadcast massal', run: () => openSettingsModal('blastTab') },
       { id: 'tab_checker', label: t.tabs.checker, keywords: 'verify check nomor', run: () => openSettingsModal('checkerTab') },
       { id: 'tab_autoreply', label: t.tabs.autoReply, keywords: 'bot responder', run: () => openSettingsModal('autoReplyTab') },
@@ -110,6 +112,27 @@
           settings.blurMessages = next;
           settings.blurMedia = next;
           saveSettings();
+        }
+      },
+      {
+        id: 'act_zen',
+        label: t.commandPalette.toggleZen,
+        keywords: 'zen focus sidebar hide fokus',
+        shortcut: 'Ctrl+Shift+Z',
+        run: () => toggleZenMode()
+      },
+      {
+        id: 'act_paste_phone',
+        label: t.commandPalette.pasteClipboardPhone,
+        keywords: 'clipboard paste phone direct chat nomor tempel',
+        run: async () => {
+          const text = window.electronAPI?.readClipboardText
+            ? await window.electronAPI.readClipboardText().catch(() => '')
+            : (navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '');
+          const m = String(text || '').match(/(\+?\d[\d\s\-()]{6,}\d)/);
+          if (!m || !openChatForPhone(m[1], { recordRecent: true })) {
+            showToast(t.sections.directChat, t.directChat.noPhoneInClipboard, 'warn');
+          }
         }
       },
       { id: 'act_lock', label: t.security.lockNow, keywords: 'pin security kunci', shortcut: 'Ctrl+Shift+L', run: () => lockApp() },
@@ -225,9 +248,12 @@
           <div class="rk-modal-title">
             ${logoHtml}
             <span>${escapeHtml(t.title)}</span>
-            <span class="rk-version-badge">v${escapeHtml(BOOTSTRAP.appVersion || '2.3.0')}</span>
+            <span class="rk-version-badge">v${escapeHtml(BOOTSTRAP.appVersion || '3.0.0')}</span>
           </div>
           <div class="xenowa-header-actions">
+            <button type="button" class="rk-icon-btn" id="rkHeaderZenBtn" title="${escapeHtml(t.modal.zenToggle)}" aria-label="${escapeHtml(t.modal.zenToggle)}">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 5v14h18V5H3zm16 12H5V7h14v10z"/></svg>
+            </button>
             <button type="button" class="rk-icon-btn" id="rkHeaderLockBtn" title="${escapeHtml(t.modal.lockTooltip)}" aria-label="${escapeHtml(t.modal.lockTooltip)}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
             </button>
@@ -243,6 +269,7 @@
           <button type="button" class="rk-tab-button ${targetTabId === 'featuresTab' ? 'active' : ''}" data-tab="featuresTab">${escapeHtml(t.tabs.general)}</button>
           <button type="button" class="rk-tab-button ${targetTabId === 'autotextTab' ? 'active' : ''}" data-tab="autotextTab">${escapeHtml(t.tabs.autotext)}<span class="rk-tab-badge" data-tab-badge="autotextTab"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'notesTab' ? 'active' : ''}" data-tab="notesTab">${escapeHtml(t.tabs.notes)}<span class="rk-tab-badge" data-tab-badge="notesTab"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'toolsTab' ? 'active' : ''}" data-tab="toolsTab">${escapeHtml(t.tabs.tools)}</button>
           <button type="button" class="rk-tab-button ${targetTabId === 'blastTab' ? 'active' : ''}" data-tab="blastTab">${escapeHtml(t.tabs.blast)}<span class="rk-tab-live-dot" data-tab-dot="blastTab" style="display:none;"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'checkerTab' ? 'active' : ''}" data-tab="checkerTab">${escapeHtml(t.tabs.checker)}<span class="rk-tab-live-dot" data-tab-dot="checkerTab" style="display:none;"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'autoReplyTab' ? 'active' : ''}" data-tab="autoReplyTab">${escapeHtml(t.tabs.autoReply)}<span class="rk-tab-badge" data-tab-badge="autoReplyTab"></span></button>
@@ -256,6 +283,7 @@
             <div class="xenowa-group-title">${escapeHtml(t.sections.directChat)}</div>
             <div class="xenowa-direct-chat-box">
               <input type="tel" id="rkDirectPhoneInput" class="xenowa-direct-chat-input" placeholder="${escapeHtml(t.directChat.placeholder)}">
+              <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkPasteDirectPhoneBtn">${escapeHtml(t.directChat.pasteClipboardBtn)}</button>
               <button type="button" class="xenowa-direct-chat-btn" id="rkStartDirectChatBtn">${escapeHtml(t.directChat.button)}</button>
             </div>
             <div id="rkRecentDirectChats" class="rk-recent-chips" style="display:none;"></div>
@@ -386,6 +414,9 @@
                 <button type="button" class="rk-btn-secondary" id="rkMergeSettingsBtn" style="flex:1;">${escapeHtml(t.backup.mergeBtn)}</button>
                 <button type="button" class="rk-btn-secondary" id="rkRestoreSettingsBtn" style="flex:1;">${escapeHtml(t.backup.restoreBtn)}</button>
               </div>
+              <div class="rk-hint" style="margin-top:6px; font-weight:600; color:var(--rk-text-primary);">${escapeHtml(t.snapshots.title)}</div>
+              <div class="rk-hint">${escapeHtml(t.snapshots.desc)}</div>
+              <div id="rkSnapshotsList" class="rk-snapshot-list"></div>
             </div>
 
             <div class="xenowa-group-title">${escapeHtml(t.sections.storage)}</div>
@@ -508,6 +539,89 @@
             </div>
           </div>
 
+          <!-- TAB: Power-User Local Tools -->
+          <div class="rk-tab-pane ${targetTabId === 'toolsTab' ? 'active' : ''}" id="toolsTab">
+            <div class="xenowa-group-title">${escapeHtml(t.tools.setOpTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.setOpDesc)}</div>
+              <div class="rk-grid-2">
+                <div class="rk-input-group">
+                  <label for="rkToolSetA">${escapeHtml(t.tools.listALabel)}</label>
+                  <textarea id="rkToolSetA" class="rk-text-input" style="height:76px; resize:vertical;" placeholder="08123456789"></textarea>
+                </div>
+                <div class="rk-input-group">
+                  <label for="rkToolSetB">${escapeHtml(t.tools.listBLabel)}</label>
+                  <textarea id="rkToolSetB" class="rk-text-input" style="height:76px; resize:vertical;" placeholder="628123456789"></textarea>
+                </div>
+              </div>
+              <div class="rk-tool-btn-row" style="align-items:center;">
+                <select id="rkToolSetOp" class="rk-select" style="flex:1; min-width:160px;">
+                  <option value="diff">${escapeHtml(t.tools.opDiff)}</option>
+                  <option value="intersect">${escapeHtml(t.tools.opIntersect)}</option>
+                  <option value="union">${escapeHtml(t.tools.opUnion)}</option>
+                  <option value="onlyB">${escapeHtml(t.tools.opOnlyB)}</option>
+                </select>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolSetRunBtn">${escapeHtml(t.tools.runSetOpBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSetCopyBtn">${escapeHtml(t.tools.copyResultBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSetToBlastBtn">${escapeHtml(t.tools.sendToBlastBtn)}</button>
+              </div>
+              <div id="rkToolSetSummary" class="rk-hint"></div>
+              <textarea id="rkToolSetOut" class="rk-checker-result-textarea" readonly></textarea>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.formatterTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.formatterDesc)}</div>
+              <textarea id="rkToolFmtInput" class="rk-text-input" style="height:90px; resize:vertical;" placeholder="${escapeHtml(t.tools.formatterPlaceholder)}"></textarea>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="bold">*B*</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="italic">_I_</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="strike">~S~</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="mono">\`M\`</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="codeblock">\`\`\`</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="strip">Plain</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="upper">ABC</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="lower">abc</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="title">Title</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="dedup">Dedup</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="sort">A–Z</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="trim">Trim</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolCleanLinksBtn">${escapeHtml(t.tools.cleanLinksBtn)}</button>
+              </div>
+              <div class="rk-tool-btn-row" style="align-items:center;">
+                <span class="rk-hint">${escapeHtml(t.tools.splitMaxLabel)}:</span>
+                <input type="number" id="rkToolSplitMax" class="rk-text-input" value="800" min="100" max="4000" style="width:76px;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSplitBtn">${escapeHtml(t.tools.splitBtn)}</button>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolInsertComposerBtn">${escapeHtml(t.tools.applyToComposerBtn)}</button>
+              </div>
+              <div id="rkToolSplitOut" style="display:none; flex-direction:column; gap:6px;"></div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.extractorTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.extractorDesc)}</div>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolScanChatBtn">${escapeHtml(t.tools.scanChatBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolExtractedToCheckerBtn" style="display:none;">${escapeHtml(t.tools.sendPhonesToCheckerBtn)}</button>
+              </div>
+              <div id="rkToolChatStats" class="rk-stat-grid" style="display:none; grid-template-columns:repeat(4, minmax(0,1fr));"></div>
+              <div id="rkToolEntitiesWrap" style="display:none; flex-direction:column; gap:6px;"></div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.waMeTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-grid-2">
+                <input type="tel" id="rkToolWaMePhone" class="rk-text-input" placeholder="${escapeHtml(t.tools.waMePhonePlaceholder)}">
+                <input type="text" id="rkToolWaMeText" class="rk-text-input" placeholder="${escapeHtml(t.tools.waMeTextPlaceholder)}">
+              </div>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolWaMeGenBtn">${escapeHtml(t.tools.waMeGenBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolWaMeCopyBtn" style="display:none;">${escapeHtml(t.tools.copyResultBtn)}</button>
+              </div>
+              <div id="rkToolWaMeOut" class="rk-inline-link" style="display:none;"></div>
+            </div>
+          </div>
+
           <!-- TAB 3: Bulk Sender -->
           <div class="rk-tab-pane ${targetTabId === 'blastTab' ? 'active' : ''}" id="blastTab">
             <div class="rk-blast-banner">
@@ -538,10 +652,14 @@
             <div class="rk-input-group">
               <div class="rk-card-row">
                 <label for="rkBlastMessage" style="margin:0;">${escapeHtml(t.blast.messageLabel)}</label>
-                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastPreviewBtn">${escapeHtml(t.blast.previewBtn)}</button>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastAnalyzeBtn">${escapeHtml(t.blast.analyzeBtn)}</button>
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastPreviewBtn">${escapeHtml(t.blast.previewBtn)}</button>
+                </div>
               </div>
               <textarea id="rkBlastMessage" class="rk-text-input" style="height:88px; resize:vertical;" placeholder="${escapeHtml(t.blast.messagePlaceholder)}"></textarea>
               <div class="rk-hint">${escapeHtml(t.blast.spintaxHint)}</div>
+              <div id="rkBlastRiskBox" class="rk-risk-box" style="display:none;"></div>
               <div id="rkBlastPreviewBox" class="rk-preview-box" style="display:none;"></div>
             </div>
             <div class="rk-grid-2">
@@ -662,6 +780,27 @@
                 <input type="number" id="rkAutoReplyCooldown" class="rk-text-input" value="${escapeHtml(settings.autoResponderCooldown)}" min="1" max="1440" style="width:76px; text-align:center;">
               </div>
             </div>
+            <div class="rk-card">
+              <div class="rk-card-row">
+                <div class="xenowa-setting-name">${escapeHtml(t.autoReply.scheduleTitle)}</div>
+                <label class="rk-switch"><input type="checkbox" id="rkSchedEnabled"><span class="rk-slider"></span></label>
+              </div>
+              <div class="rk-grid-3">
+                <select id="rkSchedMode" class="rk-select">
+                  <option value="inside">${escapeHtml(t.autoReply.scheduleInside)}</option>
+                  <option value="outside">${escapeHtml(t.autoReply.scheduleOutside)}</option>
+                </select>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="rk-hint">${escapeHtml(t.autoReply.scheduleStart)}</span>
+                  <input type="time" id="rkSchedStart" class="rk-text-input" value="09:00">
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="rk-hint">${escapeHtml(t.autoReply.scheduleEnd)}</span>
+                  <input type="time" id="rkSchedEnd" class="rk-text-input" value="18:00">
+                </div>
+              </div>
+              <div id="rkSchedDays" class="rk-day-chips"></div>
+            </div>
             <div class="rk-autoreply-form">
               <div style="font-weight:600; font-size:13px;">${escapeHtml(t.autoReply.addNewTitle)}</div>
               <input type="hidden" id="rkEditRuleId">
@@ -719,7 +858,15 @@
                 <div style="font-weight:600; font-size:13px;">${escapeHtml(t.export.resultsTitle)}</div>
                 <span id="rkExportCountBadge" class="rk-checker-badge valid">0</span>
               </div>
-              <input type="search" id="rkExportSearch" class="rk-text-input" placeholder="${escapeHtml(t.export.searchPlaceholder)}">
+              <div class="rk-grid-2">
+                <input type="search" id="rkExportSearch" class="rk-text-input" placeholder="${escapeHtml(t.export.searchPlaceholder)}">
+                <select id="rkExportSort" class="rk-select">
+                  <option value="name_asc">${escapeHtml(t.export.sortNameAsc)}</option>
+                  <option value="name_desc">${escapeHtml(t.export.sortNameDesc)}</option>
+                  <option value="phone_asc">${escapeHtml(t.export.sortPhoneAsc)}</option>
+                  <option value="role_admin">${escapeHtml(t.export.sortAdminFirst)}</option>
+                </select>
+              </div>
               <div class="rk-export-preview-box">
                 <table class="rk-export-preview-table">
                   <thead>
@@ -784,6 +931,30 @@
             </div>
             <div class="xenowa-setting-item">
               <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.contentProtectionTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.contentProtectionDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleContentProtection"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.bossKeyTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.bossKeyDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleGlobalBossKey"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.opacityTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.opacityDesc)}</div>
+              </div>
+              <div class="rk-opacity-row">
+                <input type="range" id="rkWindowOpacitySlider" class="rk-opacity-slider" min="40" max="100" step="5" value="100">
+                <span class="rk-zoom-value" id="rkWindowOpacityValue">100%</span>
+              </div>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
                 <div class="xenowa-setting-name">${escapeHtml(t.desktop.zoomTitle)}</div>
                 <div class="xenowa-setting-desc">${escapeHtml(t.desktop.zoomDesc)}</div>
               </div>
@@ -823,16 +994,28 @@
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutPalette)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutLock)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutBlur)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutZen)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutBossKey)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutZoom)}</div>
               </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.storageTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-card-row">
+                <div class="rk-hint">${escapeHtml(t.desktop.storageDesc)}</div>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkRefreshStorageBtn">${escapeHtml(t.desktop.storageRefreshBtn)}</button>
+              </div>
+              <div id="rkStorageStatsList"></div>
             </div>
 
             <div class="xenowa-group-title">${escapeHtml(t.desktop.diagnosticsTitle)}</div>
             <div class="rk-card">
               <div class="rk-hint">${escapeHtml(t.desktop.diagnosticsDesc)}</div>
-              <div style="display:flex; gap:8px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkRunDiagBtn">${escapeHtml(t.desktop.runDiagnosticsBtn)}</button>
                 <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyDiagBtn" disabled>${escapeHtml(t.desktop.copyDiagnosticsBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkSaveDiagFileBtn" disabled>${escapeHtml(t.desktop.saveDiagFileBtn)}</button>
               </div>
               <div id="rkDiagnosticsList" class="rk-diag-list"></div>
             </div>
@@ -878,6 +1061,13 @@
     window.addEventListener('keydown', onModalEsc);
 
     backdrop.querySelector('#rkCloseModalBtn').onclick = closeModal;
+    const zenHeaderBtn = backdrop.querySelector('#rkHeaderZenBtn');
+    if (zenHeaderBtn) {
+      zenHeaderBtn.onclick = () => {
+        toggleZenMode();
+        closeModal();
+      };
+    }
     backdrop.querySelector('#rkHeaderLockBtn').onclick = () => {
       closeModal();
       lockApp();
@@ -962,6 +1152,21 @@
     directInput.onkeydown = (e) => {
       if (e.key === 'Enter') directBtn.click();
     };
+    const pasteDirectBtn = backdrop.querySelector('#rkPasteDirectPhoneBtn');
+    if (pasteDirectBtn) {
+      pasteDirectBtn.onclick = async () => {
+        const text = window.electronAPI?.readClipboardText
+          ? await window.electronAPI.readClipboardText().catch(() => '')
+          : (navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '');
+        const m = String(text || '').match(/(\+?\d[\d\s\-()]{6,}\d)/);
+        if (!m) {
+          showToast(t.sections.directChat, t.directChat.noPhoneInClipboard, 'warn');
+          return;
+        }
+        directInput.value = m[1].trim();
+        directInput.focus();
+      };
+    }
 
     // Feature toggles
     bindToggle('#rkToggleBlurContacts', 'blurContacts');
@@ -1024,11 +1229,44 @@
       else lockApp();
     };
 
-    // Backup, Merge & Restore (validated via applyBackupPayload)
+    // Backup, Merge, Restore & Auto-Snapshot Rollback
+    const snapshotsListEl = backdrop.querySelector('#rkSnapshotsList');
+    const renderSnapshots = () => {
+      if (!snapshotsListEl) return;
+      const tS = getI18n();
+      const list = loadConfigSnapshots();
+      if (list.length === 0) {
+        snapshotsListEl.innerHTML = `<div class="rk-hint">${escapeHtml(tS.snapshots.emptyNotice)}</div>`;
+        return;
+      }
+      snapshotsListEl.innerHTML = list.map((s) => `
+        <div class="rk-snapshot-row" data-snap-id="${escapeHtml(s.id)}">
+          <div class="rk-snapshot-meta">
+            <span class="rk-snapshot-reason">${escapeHtml(s.reason)}</span>
+            <span class="rk-hint">${escapeHtml(new Date(s.createdAt).toLocaleString())}</span>
+          </div>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-restore-snap-btn" data-snap-id="${escapeHtml(s.id)}">${escapeHtml(tS.snapshots.restoreBtn)}</button>
+        </div>
+      `).join('');
+      snapshotsListEl.querySelectorAll('.rk-restore-snap-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const snap = loadConfigSnapshots().find((x) => x.id === btn.dataset.snapId);
+          if (!snap || !snap.settings) return;
+          saveConfigSnapshot('pre-rollback');
+          settings = validateSettings(snap.settings, DEFAULT_SETTINGS);
+          saveSettings();
+          showToast(tS.snapshots.title, tS.snapshots.restoreToast, 'online');
+          closeModal();
+          openSettingsModal('featuresTab');
+        };
+      });
+    };
+    renderSnapshots();
+
     backdrop.querySelector('#rkBackupSettingsBtn').onclick = () => {
       const payload = {
         app: 'XenoWA',
-        version: BOOTSTRAP.appVersion || '2.1.0',
+        version: BOOTSTRAP.appVersion || '3.0.0',
         exportedAt: new Date().toISOString(),
         language: currentLang,
         settings
@@ -1047,6 +1285,7 @@
           showToast(t.backup.title, t.backup.restoreError, 'error');
           return;
         }
+        saveConfigSnapshot(mode === 'merge' ? 'pre-merge' : 'pre-restore');
         settings = applyBackupPayload(settings, parsed.settings, mode, DEFAULT_SETTINGS);
         saveSettings();
         if (mode === 'replace' && (parsed.language === 'id' || parsed.language === 'en')) {
@@ -1092,6 +1331,7 @@
         { confirmLabel: tNow.confirm, danger: true }
       );
       if (!confirmed) return;
+      saveConfigSnapshot('pre-reset');
       settings = validateSettings({}, DEFAULT_SETTINGS);
       saveSettings();
       showToast('XenoWA', tNow.desktop.resetAllSettingsToast, 'online');
@@ -1101,6 +1341,7 @@
 
     initAutotextSuite(backdrop);
     initNotesSuite(backdrop);
+    initToolsSuite(backdrop);
     initBlastSuite(backdrop);
     initCheckerSuite(backdrop);
     initAutoReplySuite(backdrop);
@@ -1164,6 +1405,9 @@
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openCommandPalette();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        toggleZenMode();
       }
     });
 

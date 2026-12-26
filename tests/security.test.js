@@ -22,6 +22,13 @@ const {
 } = require('../lib/security');
 const { clampBoundsToDisplays, WindowStateStore } = require('../lib/window-state');
 const { ConfigStore, sanitizeDesktopPrefs } = require('../lib/config-store');
+const {
+  getDirSizeBytes,
+  formatBytes,
+  sanitizeProxyRule,
+  sanitizeOpacity,
+  stripTrackingParams
+} = require('../lib/system-tools');
 
 test('isAllowedWhatsAppUrl strictly enforces hostname and https protocol', () => {
   assert.equal(isAllowedWhatsAppUrl('https://web.whatsapp.com/'), true);
@@ -203,6 +210,65 @@ test('ConfigStore manages adding, removing, zoom, and desktop prefs safely', () 
     cfg.addProfile('A6');
     assert.equal(cfg.addProfile('A7').success, false);
     assert.equal(cfg.addProfile('A7').error, 'MAX_PROFILES');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('system-tools helpers validate proxies, opacity, tracking params, and disk usage', () => {
+  assert.equal(sanitizeProxyRule(''), '');
+  assert.equal(sanitizeProxyRule('direct'), '');
+  assert.equal(sanitizeProxyRule('socks5://127.0.0.1:9050'), 'socks5://127.0.0.1:9050');
+  assert.equal(sanitizeProxyRule('http://proxy.example.com:8080'), 'http://proxy.example.com:8080');
+  assert.equal(sanitizeProxyRule('javascript:alert(1)'), null);
+  assert.equal(sanitizeProxyRule('http://bad:99999'), null);
+
+  assert.equal(sanitizeOpacity(0.1), 0.4);
+  assert.equal(sanitizeOpacity(1.5), 1.0);
+  assert.equal(sanitizeOpacity(0.85), 0.85);
+  assert.equal(sanitizeOpacity('bad', 0.9), 0.9);
+
+  assert.equal(stripTrackingParams('https://example.com/?a=1&utm_source=wa&si=abc&igshid=9'), 'https://example.com/?a=1');
+  assert.equal(stripTrackingParams('not-a-url'), 'not-a-url');
+
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(2048), '2.0 KB');
+  assert.equal(formatBytes(5 * 1024 * 1024), '5.0 MB');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xenowa-size-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'a.bin'), Buffer.alloc(1024));
+    const stat = getDirSizeBytes(tmpDir);
+    assert.equal(stat.bytes, 1024);
+    assert.equal(stat.files, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ConfigStore persists v3.0 proxy, mute, opacity, contentProtection, and boss key prefs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xenowa-v3-'));
+  try {
+    const cfg = new ConfigStore(tmpDir);
+    cfg.addProfile('Bot');
+    cfg.setProfileProxy('4', 'socks5://127.0.0.1:1080');
+    cfg.setProfileMuted('4', true);
+    cfg.updatePrefs({ contentProtection: true, globalBossKeyEnabled: true, windowOpacity: 0.8 });
+
+    const reloaded = new ConfigStore(tmpDir);
+    assert.equal(reloaded.getProfileProxy('4'), 'socks5://127.0.0.1:1080');
+    assert.equal(reloaded.isProfileMuted('4'), true);
+    assert.equal(reloaded.getPrefs().contentProtection, true);
+    assert.equal(reloaded.getPrefs().globalBossKeyEnabled, true);
+    assert.equal(reloaded.getPrefs().windowOpacity, 0.8);
+
+    const prof4 = reloaded.getProfile('4');
+    assert.equal(prof4.proxy, 'socks5://127.0.0.1:1080');
+    assert.equal(prof4.muted, true);
+
+    reloaded.removeProfile('4');
+    assert.equal(reloaded.getProfileProxy('4'), '');
+    assert.equal(reloaded.isProfileMuted('4'), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

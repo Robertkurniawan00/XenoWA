@@ -76,6 +76,13 @@
     enableAutoResponder: false,
     autoResponderCooldown: 5,
     autoResponderIgnoreGroups: true,
+    autoReplySchedule: {
+      enabled: false,
+      mode: 'inside', // 'inside' | 'outside'
+      start: '09:00',
+      end: '18:00',
+      days: [1, 2, 3, 4, 5] // 0=Sun..6=Sat
+    },
     autoReplyRules: DEFAULT_AUTO_REPLY_RULES,
 
     // Quick Replies
@@ -724,6 +731,9 @@
       if (cc) base.defaultCountryCode = cc;
     }
 
+    if (typeof input.autoReplySchedule === 'object' && input.autoReplySchedule) {
+      base.autoReplySchedule = sanitizeAutoReplySchedule(input.autoReplySchedule);
+    }
     if (Array.isArray(input.quickReplies)) {
       base.quickReplies = sanitizeQuickReplies(input.quickReplies, defaults.quickReplies);
     }
@@ -838,6 +848,351 @@
     return candidate === legacy;
   }
 
+  function sanitizeAutoReplySchedule(raw) {
+    const def = { enabled: false, mode: 'inside', start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5] };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def;
+    const timeOk = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    const days = Array.isArray(raw.days)
+      ? [...new Set(raw.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b)
+      : def.days;
+    return {
+      enabled: Boolean(raw.enabled),
+      mode: raw.mode === 'outside' ? 'outside' : 'inside',
+      start: timeOk(raw.start) ? raw.start : def.start,
+      end: timeOk(raw.end) ? raw.end : def.end,
+      days: days.length > 0 ? days : def.days
+    };
+  }
+
+  /**
+   * Evaluates whether a given Date satisfies an auto-reply business-hours schedule.
+   * Supports overnight ranges (e.g. 22:00 -> 06:00).
+   */
+  function isWithinBusinessHours(schedule, now = new Date()) {
+    const s = sanitizeAutoReplySchedule(schedule);
+    if (!s.enabled) return true;
+
+    const day = now.getDay();
+    const curMin = now.getHours() * 60 + now.getMinutes();
+    const [sh, sm] = s.start.split(':').map(Number);
+    const [eh, em] = s.end.split(':').map(Number);
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+
+    let inTime = false;
+    if (startMin <= endMin) {
+      inTime = s.days.includes(day) && curMin >= startMin && curMin <= endMin;
+    } else {
+      // Overnight span
+      inTime = (s.days.includes(day) && curMin >= startMin) ||
+               (s.days.includes((day + 6) % 7) && curMin <= endMin);
+    }
+
+    return s.mode === 'outside' ? !inTime : inTime;
+  }
+
+  /**
+   * Set operations on two raw phone number lists: diff (A-B), intersect (A∩B), union (A∪B), onlyB (B-A).
+   */
+  function computePhoneSetOp(listARaw, listBRaw, op = 'diff', defaultCountryCode = '62') {
+    const a = new Set(parseNumbersInput(listARaw, { defaultCountryCode }).numbers);
+    const b = new Set(parseNumbersInput(listBRaw, { defaultCountryCode }).numbers);
+    const result = [];
+
+    if (op === 'intersect') {
+      for (const n of a) if (b.has(n)) result.push(n);
+    } else if (op === 'union') {
+      const u = new Set([...a, ...b]);
+      for (const n of u) result.push(n);
+    } else if (op === 'onlyB') {
+      for (const n of b) if (!a.has(n)) result.push(n);
+    } else {
+      for (const n of a) if (!b.has(n)) result.push(n);
+    }
+
+    return { countA: a.size, countB: b.size, result };
+  }
+
+  /**
+   * Splits a long announcement into numbered chunks without breaking words mid-token when avoidable.
+   */
+  function splitLongMessage(text, maxChars = 800, addPrefix = true) {
+    const cleaned = String(text || '').trim();
+    if (!cleaned) return [];
+    const limit = clampNumber(maxChars, 100, 4000, 800);
+    if (cleaned.length <= limit) return [cleaned];
+
+    const reserve = addPrefix ? 10 : 0;
+    const bodyLimit = Math.max(60, limit - reserve);
+    const paragraphs = cleaned.split(/\n{2,}/);
+    const chunks = [];
+    let current = '';
+
+    const flush = () => {
+      if (current.trim()) {
+        chunks.push(current.trim());
+        current = '';
+      }
+    };
+
+    for (const para of paragraphs) {
+      const candidate = current ? `${current}\n\n${para}` : para;
+      if (candidate.length <= bodyLimit) {
+        current = candidate;
+        continue;
+      }
+      flush();
+      if (para.length <= bodyLimit) {
+        current = para;
+      } else {
+        let remaining = para;
+        while (remaining.length > bodyLimit) {
+          let cut = remaining.lastIndexOf('\n', bodyLimit);
+          if (cut < bodyLimit * 0.4) cut = remaining.lastIndexOf(' ', bodyLimit);
+          if (cut < bodyLimit * 0.4) cut = bodyLimit;
+          chunks.push(remaining.slice(0, cut).trim());
+          remaining = remaining.slice(cut).trim();
+        }
+        current = remaining;
+      }
+    }
+    flush();
+
+    if (!addPrefix || chunks.length <= 1) return chunks;
+    return chunks.map((chunk, i) => `(${i + 1}/${chunks.length}) ${chunk}`);
+  }
+
+  const KNOWN_TEMPLATE_VARS = new Set([
+    'nomor', 'number', 'nama', 'name', 'hari', 'day', 'tanggal', 'date', 'waktu', 'time'
+  ]);
+
+  /**
+   * Counts exact unique combinations produced by spintax `{a|b|c}` groups (capped safely).
+   */
+  function countSpintaxCombinations(text) {
+    const src = String(text || '');
+    const regex = /\{([^{}]+\|[^{}]+)\}/g;
+    let total = 1;
+    let match;
+    while ((match = regex.exec(src)) !== null) {
+      const choices = match[1].split('|').map((s) => s.trim()).filter(Boolean);
+      const uniqueCount = Math.max(1, new Set(choices).size);
+      total = Math.min(1000000, total * uniqueCount);
+    }
+    return total;
+  }
+
+  /**
+   * Generates up to `count` distinct rendered spintax samples.
+   */
+  function generateSpintaxSamples(text, count = 4) {
+    const maxAttempts = count * 8;
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < maxAttempts && out.length < count; i++) {
+      const sample = resolveSpintax(text);
+      if (!seen.has(sample)) {
+        seen.add(sample);
+        out.push(sample);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Detects `{placeholder}` tokens that are neither spintax (`|`) nor recognized variables.
+   */
+  function findUnknownTemplateVars(text) {
+    const src = String(text || '');
+    const unknown = new Set();
+    const regex = /\{([^{}|]+)\}/g;
+    let match;
+    while ((match = regex.exec(src)) !== null) {
+      const key = match[1].trim().toLowerCase();
+      if (!KNOWN_TEMPLATE_VARS.has(key)) {
+        unknown.add(match[0]);
+      }
+    }
+    return Array.from(unknown);
+  }
+
+  /**
+   * Deterministic local broadcast draft linter (zero AI gimmick).
+   * Returns score (0..100 lower is cleaner), level, metrics, and actionable warnings.
+   */
+  function analyzeMessageRisk(text) {
+    const src = String(text || '');
+    const length = src.length;
+    const letters = src.replace(/[^a-zA-Z]/g, '');
+    const upperCount = (letters.match(/[A-Z]/g) || []).length;
+    const capsRatio = letters.length >= 12 ? upperCount / letters.length : 0;
+    const exclCount = (src.match(/[!?]{2,}/g) || []).length;
+    const urlCount = (src.match(/https?:\/\/\S+/gi) || []).length;
+    const openBraces = (src.match(/\{/g) || []).length;
+    const closeBraces = (src.match(/\}/g) || []).length;
+    const spintaxCombos = countSpintaxCombinations(src);
+    const unknownVars = findUnknownTemplateVars(src);
+
+    let score = 0;
+    const warnings = [];
+
+    if (openBraces !== closeBraces) {
+      score += 25;
+      warnings.push('unbalanced_braces');
+    }
+    if (unknownVars.length > 0) {
+      score += 15;
+      warnings.push('unknown_vars');
+    }
+    if (capsRatio > 0.45) {
+      score += 25;
+      warnings.push('high_caps');
+    }
+    if (exclCount >= 2) {
+      score += 15;
+      warnings.push('excessive_punct');
+    }
+    if (urlCount >= 3) {
+      score += 20;
+      warnings.push('many_links');
+    }
+    if (length > 1500) {
+      score += 15;
+      warnings.push('too_long');
+    }
+    if (length > 0 && spintaxCombos === 1) {
+      score += 10;
+      warnings.push('no_spintax');
+    }
+
+    score = Math.min(100, score);
+    const level = score >= 45 ? 'high' : (score >= 20 ? 'medium' : 'low');
+    return {
+      score,
+      level,
+      length,
+      capsRatio: Math.round(capsRatio * 100),
+      urlCount,
+      spintaxCombos,
+      unknownVars,
+      warnings
+    };
+  }
+
+  /**
+   * Real WhatsApp markdown & text transformations (no gimmicks).
+   */
+  function transformText(text, action) {
+    const src = String(text || '');
+    switch (action) {
+      case 'bold': return src ? `*${src.trim()}*` : '';
+      case 'italic': return src ? `_${src.trim()}_` : '';
+      case 'strike': return src ? `~${src.trim()}~` : '';
+      case 'mono': return src ? `\`${src.trim()}\`` : '';
+      case 'codeblock': return src ? `\`\`\`\n${src.trim()}\n\`\`\`` : '';
+      case 'strip':
+        return src
+          .replace(/```([\s\S]*?)```/g, '$1')
+          .replace(/([*_~`])([^\n*_~`]+)\1/g, '$2');
+      case 'upper': return src.toUpperCase();
+      case 'lower': return src.toLowerCase();
+      case 'title':
+        return src.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+      case 'dedup': {
+        const seen = new Set();
+        return src.split(/\r?\n/).filter((line) => {
+          const key = line.trim();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }).join('\n');
+      }
+      case 'sort':
+        return src.split(/\r?\n/).sort((a, b) => a.localeCompare(b, 'id')).join('\n');
+      case 'trim':
+        return src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('\n');
+      default:
+        return src;
+    }
+  }
+
+  /**
+   * Strips tracking query params (`utm_*`, `fbclid`, `gclid`, `igsh`, `si`, etc.) from URLs inside text.
+   */
+  function cleanTrackingParamsInText(text) {
+    const dropPrefixes = ['utm_', 'mc_', 'pk_', 'oly_'];
+    const dropExact = new Set(['fbclid', 'gclid', 'dclid', 'msclkid', 'igsh', 'igshid', 'si', 'ref', 'ref_src', 'spm']);
+    return String(text || '').replace(/https?:\/\/[^\s<>()"']+/gi, (rawUrl) => {
+      try {
+        const parsed = new URL(rawUrl);
+        let changed = false;
+        for (const key of Array.from(parsed.searchParams.keys())) {
+          const lower = key.toLowerCase();
+          if (dropExact.has(lower) || dropPrefixes.some((p) => lower.startsWith(p))) {
+            parsed.searchParams.delete(key);
+            changed = true;
+          }
+        }
+        return changed ? parsed.toString() : rawUrl;
+      } catch {
+        return rawUrl;
+      }
+    });
+  }
+
+  /**
+   * Extracts unique URLs, emails, phone numbers, and hashtags from arbitrary chat text.
+   */
+  function extractEntitiesFromText(text, defaultCountryCode = '62') {
+    const src = String(text || '');
+    const urls = [...new Set((src.match(/https?:\/\/[^\s<>()"']+/gi) || []).map((u) => u.replace(/[.,;!?]+$/, '')))];
+    const emails = [...new Set((src.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []))];
+    const hashtags = [...new Set((src.match(/(?:^|\s)(#[a-zA-Z0-9_]{2,40})/g) || []).map((h) => h.trim()))];
+
+    const rawPhones = src.match(/(?:\+?\d[\d\s\-().]{7,}\d)/g) || [];
+    const phoneSet = new Set();
+    for (const p of rawPhones) {
+      const norm = normalizePhone(p, defaultCountryCode);
+      if (norm.length >= 8 && norm.length <= 16) phoneSet.add(norm);
+    }
+
+    return { urls, emails, phones: Array.from(phoneSet), hashtags };
+  }
+
+  /**
+   * Natural sorting helper for extracted contacts list.
+   */
+  function sortContacts(list, mode = 'name_asc') {
+    const arr = Array.isArray(list) ? list.slice() : [];
+    if (mode === 'name_desc') {
+      return arr.sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'id'));
+    }
+    if (mode === 'phone_asc') {
+      return arr.sort((a, b) => String(a.phone || '').localeCompare(String(b.phone || '')));
+    }
+    if (mode === 'role_admin') {
+      return arr.sort((a, b) => {
+        const ra = /admin/i.test(a.role || '') ? 0 : 1;
+        const rb = /admin/i.test(b.role || '') ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'id');
+      });
+    }
+    return arr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'id'));
+  }
+
+  /**
+   * Generates a clean `https://wa.me/<phone>?text=...` click-to-chat URL.
+   */
+  function buildWaMeLink(rawPhone, text = '', defaultCountryCode = '62') {
+    const phone = normalizePhone(rawPhone, defaultCountryCode);
+    if (!phone || phone.length < 7) return '';
+    const msg = String(text || '').trim();
+    return msg
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/${phone}`;
+  }
+
   const XenoCore = {
     DEFAULT_QUICK_REPLIES,
     DEFAULT_AUTO_REPLY_RULES,
@@ -869,6 +1224,19 @@
     sanitizeContactNotes,
     sanitizeBlastPresets,
     sanitizeReminders,
+    sanitizeAutoReplySchedule,
+    isWithinBusinessHours,
+    computePhoneSetOp,
+    splitLongMessage,
+    countSpintaxCombinations,
+    generateSpintaxSamples,
+    findUnknownTemplateVars,
+    analyzeMessageRisk,
+    transformText,
+    cleanTrackingParamsInText,
+    extractEntitiesFromText,
+    sortContacts,
+    buildWaMeLink,
     getDueReminders,
     pickLargestMediaCandidate,
     sanitizeRecentDirectChats,
@@ -901,6 +1269,7 @@
         general: 'Fitur',
         autotext: 'Autotext',
         notes: 'Catatan',
+        tools: 'Alat',
         blast: 'Pesan Massal',
         checker: 'Cek Nomor',
         autoReply: 'Auto-Reply',
@@ -920,7 +1289,9 @@
         button: 'Buka Obrolan',
         invalidNotice: 'Masukkan nomor telepon yang valid (minimal 7 digit).',
         recentTitle: 'Riwayat terakhir:',
-        clearRecent: 'Hapus'
+        clearRecent: 'Hapus',
+        pasteClipboardBtn: 'Tempel Clipboard',
+        noPhoneInClipboard: 'Tidak ada nomor telepon ditemukan di clipboard.'
       },
       features: {
         blurContacts: {
@@ -1073,7 +1444,22 @@
         presetSavedToast: 'Preset pesan siaran disimpan.',
         presetDeletedToast: 'Preset pesan siaran dihapus.',
         presetEmptyErr: 'Isi nama preset dan isi pesan terlebih dahulu.',
-        alreadyRunningToast: 'Proses pengiriman sedang berjalan.'
+        alreadyRunningToast: 'Proses pengiriman sedang berjalan.',
+        analyzeBtn: 'Analisis Risiko & Spintax',
+        riskLow: 'Risiko Rendah',
+        riskMedium: 'Risiko Sedang',
+        riskHigh: 'Risiko Tinggi',
+        riskSummary: 'Skor {score}/100 • {combos} variasi spintax • {len} karakter • {caps}% huruf besar • {urls} tautan',
+        riskWarnings: {
+          unbalanced_braces: 'Kurung kurawal spintax tidak seimbang',
+          unknown_vars: 'Variabel tidak dikenal: {vars}',
+          high_caps: 'Terlalu banyak huruf kapital (>45%)',
+          excessive_punct: 'Tanda baca berulang berlebihan (!! / ??)',
+          many_links: 'Banyak tautan dalam satu pesan (≥3)',
+          too_long: 'Pesan sangat panjang (>1500 karakter)',
+          no_spintax: 'Belum memakai variasi spintax {a|b}'
+        },
+        samplesTitle: 'Contoh Variasi Spintax:'
       },
       checker: {
         title: 'Pemeriksa Nomor WhatsApp',
@@ -1139,7 +1525,14 @@
         toastSent: 'Auto-reply terkirim untuk kata kunci: ',
         validationErr: 'Kata kunci dan isi balasan tidak boleh kosong.',
         hitsLabel: '{count}× terpakai',
-        skipDraftToast: 'Auto-reply dilewati karena ada draf yang belum terkirim.'
+        skipDraftToast: 'Auto-reply dilewati karena ada draf yang belum terkirim.',
+        scheduleTitle: 'Jadwal Jam Aktif Auto-Reply',
+        scheduleEnable: 'Aktifkan Pembatasan Jam',
+        scheduleInside: 'Hanya saat jam kerja',
+        scheduleOutside: 'Hanya di luar jam kerja (After-Hours)',
+        scheduleStart: 'Mulai',
+        scheduleEnd: 'Selesai',
+        scheduleDays: ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab']
       },
       export: {
         groupTitle: 'Ekspor Anggota Grup Aktif',
@@ -1153,6 +1546,11 @@
         resultsTitle: 'Hasil Ekstraksi Kontak',
         countLabel: '{count} Kontak',
         searchPlaceholder: 'Filter nama atau nomor...',
+        sortLabel: 'Urutkan',
+        sortNameAsc: 'Nama (A-Z)',
+        sortNameDesc: 'Nama (Z-A)',
+        sortPhoneAsc: 'Nomor',
+        sortAdminFirst: 'Admin Dulu',
         tableColName: 'Nama / Kontak',
         tableColPhone: 'Nomor Telepon',
         tableColRole: 'Status',
@@ -1173,6 +1571,55 @@
         transferredToast: '{count} nomor dipindahkan ke tab {tab}.',
         copiedToast: '{count} nomor disalin ke papan klip.',
         fetchErrorPrefix: 'Gagal mengekstrak: '
+      },
+      tools: {
+        title: 'Utilitas Power-User (Lokal)',
+        setOpTitle: 'Kalkulator Himpunan Daftar Nomor',
+        setOpDesc: 'Bandingkan dua daftar nomor untuk menghapus kontak yang sudah pernah dikirim, mencari irisan, atau menggabungkan daftar unik.',
+        listALabel: 'Daftar A',
+        listBLabel: 'Daftar B',
+        opDiff: 'A − B (Hanya di A)',
+        opIntersect: 'A ∩ B (Ada di Keduanya)',
+        opUnion: 'A ∪ B (Gabung Unik)',
+        opOnlyB: 'B − A (Hanya di B)',
+        runSetOpBtn: 'Hitung',
+        setOpSummary: 'A: {a} • B: {b} • Hasil: {r}',
+        sendToBlastBtn: 'Ke Pesan Massal',
+        copyResultBtn: 'Salin Hasil',
+        formatterTitle: 'Transformer Teks & Pembersih Tautan',
+        formatterDesc: 'Format teks WhatsApp, rapikan baris, atau hapus parameter pelacak URL (utm_*, fbclid, gclid, igsh, si).',
+        formatterPlaceholder: 'Tempel teks atau URL di sini...',
+        applyToComposerBtn: 'Masukkan ke Chat Aktif',
+        cleanLinksBtn: 'Bersihkan Tautan',
+        splitBtn: 'Pecah Pesan Panjang',
+        splitMaxLabel: 'Maks karakter/bagian',
+        splitterTitle: 'Pemecah Pesan Panjang',
+        extractorTitle: 'Ekstraktor Entitas & Statistik Chat Aktif',
+        extractorDesc: 'Ambil URL, email, nomor telepon, hashtag, dan statistik pesan dari obrolan yang sedang terlihat di DOM #main.',
+        scanChatBtn: 'Pindai Chat Aktif',
+        statsMessages: 'Pesan',
+        statsInOut: 'Masuk / Keluar',
+        statsWords: 'Kata',
+        statsMedia: 'Media',
+        urlsLabel: 'Tautan',
+        phonesLabel: 'Nomor Telepon',
+        emailsLabel: 'Email',
+        hashtagsLabel: 'Hashtag',
+        sendPhonesToCheckerBtn: 'Kirim Nomor ke Cek Nomor',
+        waMeTitle: 'Pembuat Tautan wa.me Click-to-Chat',
+        waMePhonePlaceholder: 'Nomor (contoh: 08123456789)',
+        waMeTextPlaceholder: 'Teks pembuka opsional...',
+        waMeGenBtn: 'Buat Tautan',
+        copiedToast: 'Disalin ke papan klip.',
+        insertedToast: 'Teks dimasukkan ke kolom chat.',
+        noComposerToast: 'Buka salah satu obrolan terlebih dahulu.'
+      },
+      snapshots: {
+        title: 'Riwayat Snapshot Otomatis (Rollback)',
+        desc: '5 cadangan terakhir tersimpan otomatis sebelum pemulihan atau reset.',
+        restoreBtn: 'Rollback',
+        emptyNotice: 'Belum ada snapshot tersimpan.',
+        restoreToast: 'Snapshot berhasil dipulihkan.'
       },
       notes: {
         title: 'Catatan Kontak Lokal',
@@ -1271,7 +1718,27 @@
         shortcutPalette: 'Ctrl + Shift + K — Command Palette Cepat',
         shortcutLock: 'Ctrl + Shift + L — Kunci Layar PIN',
         shortcutBlur: 'Ctrl + Shift + B — Toggle Sensor Privasi',
+        shortcutZen: 'Ctrl + Shift + Z — Mode Fokus (Sembunyikan Sidebar)',
+        shortcutBossKey: 'Ctrl + Alt + W — Boss Key Global (Sembunyikan/Tampilkan Semua)',
         shortcutZoom: 'Ctrl + (+/-/0) — Atur Zoom Jendela',
+        contentProtectionTitle: 'Proteksi Tangkapan Layar (Anti-Screenshot)',
+        contentProtectionDesc: 'Menggunakan OS Content Protection agar jendela tidak tampil pada screenshot atau screen-share.',
+        bossKeyTitle: 'Global Boss Key (Ctrl + Alt + W)',
+        bossKeyDesc: 'Pintasan sistem global untuk menyembunyikan atau menampilkan kembali semua jendela XenoWA seketika.',
+        opacityTitle: 'Transparansi Jendela',
+        opacityDesc: 'Atur tingkat keburaman jendela (40%–100%) agar nyaman saat bekerja berdampingan.',
+        proxyLabel: 'Proxy',
+        proxyPlaceholder: 'direct atau socks5://127.0.0.1:9050',
+        proxySaveBtn: 'Set Proxy',
+        proxyInvalidErr: 'Format proxy tidak valid. Gunakan "direct" atau http/https/socks4/socks5://host:port.',
+        proxySavedToast: 'Proxy profil diperbarui.',
+        muteBtn: 'Bisukan',
+        unmuteBtn: 'Aktifkan Suara',
+        storageTitle: 'Penggunaan Disk per Profil',
+        storageDesc: 'Ukuran folder partisi sesi & cache masing-masing akun di disk.',
+        storageRefreshBtn: 'Hitung Ulang',
+        saveDiagFileBtn: 'Simpan Laporan Diagnostik (.txt)',
+        diagSavedToast: 'Laporan diagnostik disimpan.',
         diagnosticsTitle: 'Diagnostik Selector DOM',
         diagnosticsDesc: 'Periksa langsung apakah selector WhatsApp Web yang dipakai XenoWA terdeteksi di sesi aktif ini.',
         runDiagnosticsBtn: 'Jalankan Diagnostik',
@@ -1349,6 +1816,7 @@
       },
       modal: {
         lockTooltip: 'Kunci Layar (Ctrl+Shift+L)',
+        zenToggle: 'Mode Fokus (Ctrl+Shift+Z)',
         autoReplyOn: 'Auto-Reply Aktif',
         autoReplyOff: 'Auto-Reply Nonaktif',
         diagnosticsLink: 'Diagnostik'
@@ -1357,6 +1825,8 @@
         placeholder: 'Cari tab, profil, atau aksi cepat...',
         empty: 'Tidak ada perintah yang cocok.',
         toggleBlur: 'Toggle Sensor Privasi',
+        toggleZen: 'Toggle Mode Fokus (Sembunyikan Sidebar)',
+        pasteClipboardPhone: 'Buka Chat dari Nomor di Clipboard',
         openDirect: 'Buka Chat Langsung',
         runDiagnostics: 'Jalankan Diagnostik DOM'
       },
@@ -1379,6 +1849,7 @@
         general: 'Features',
         autotext: 'Autotext',
         notes: 'Notes',
+        tools: 'Tools',
         blast: 'Bulk Sender',
         checker: 'Check Numbers',
         autoReply: 'Auto-Reply',
@@ -1398,7 +1869,9 @@
         button: 'Open Chat',
         invalidNotice: 'Enter a valid phone number (at least 7 digits).',
         recentTitle: 'Recent:',
-        clearRecent: 'Clear'
+        clearRecent: 'Clear',
+        pasteClipboardBtn: 'Paste Clipboard',
+        noPhoneInClipboard: 'No phone number detected in clipboard.'
       },
       features: {
         blurContacts: {
@@ -1551,7 +2024,22 @@
         presetSavedToast: 'Broadcast preset saved.',
         presetDeletedToast: 'Broadcast preset deleted.',
         presetEmptyErr: 'Enter both a preset name and message first.',
-        alreadyRunningToast: 'A broadcast job is already running.'
+        alreadyRunningToast: 'A broadcast job is already running.',
+        analyzeBtn: 'Analyze Risk & Spintax',
+        riskLow: 'Low Risk',
+        riskMedium: 'Medium Risk',
+        riskHigh: 'High Risk',
+        riskSummary: 'Score {score}/100 • {combos} spintax variants • {len} chars • {caps}% caps • {urls} links',
+        riskWarnings: {
+          unbalanced_braces: 'Unbalanced spintax curly braces',
+          unknown_vars: 'Unknown template variables: {vars}',
+          high_caps: 'Too many uppercase letters (>45%)',
+          excessive_punct: 'Excessive repeated punctuation (!! / ??)',
+          many_links: 'Many links in a single message (≥3)',
+          too_long: 'Very long message (>1500 chars)',
+          no_spintax: 'No spintax variation {a|b} used'
+        },
+        samplesTitle: 'Sample Spintax Variants:'
       },
       checker: {
         title: 'WhatsApp Number Checker',
@@ -1617,7 +2105,14 @@
         toastSent: 'Auto-reply sent for keyword: ',
         validationErr: 'Keyword and reply text cannot be empty.',
         hitsLabel: '{count}× triggered',
-        skipDraftToast: 'Auto-reply skipped to protect your unsent draft.'
+        skipDraftToast: 'Auto-reply skipped to protect your unsent draft.',
+        scheduleTitle: 'Auto-Reply Business-Hours Schedule',
+        scheduleEnable: 'Enable Time Window',
+        scheduleInside: 'Only during business hours',
+        scheduleOutside: 'Only outside business hours (After-Hours)',
+        scheduleStart: 'Start',
+        scheduleEnd: 'End',
+        scheduleDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
       },
       export: {
         groupTitle: 'Export Active Group Members',
@@ -1631,6 +2126,11 @@
         resultsTitle: 'Extracted Contacts',
         countLabel: '{count} Contacts',
         searchPlaceholder: 'Filter name or number...',
+        sortLabel: 'Sort',
+        sortNameAsc: 'Name (A-Z)',
+        sortNameDesc: 'Name (Z-A)',
+        sortPhoneAsc: 'Phone',
+        sortAdminFirst: 'Admins First',
         tableColName: 'Name / Contact',
         tableColPhone: 'Phone Number',
         tableColRole: 'Role',
@@ -1651,6 +2151,55 @@
         transferredToast: '{count} numbers transferred to {tab} tab.',
         copiedToast: '{count} numbers copied to clipboard.',
         fetchErrorPrefix: 'Extraction failed: '
+      },
+      tools: {
+        title: 'Local Power-User Utilities',
+        setOpTitle: 'Phone List Set Calculator',
+        setOpDesc: 'Compare two phone lists to subtract already-sent contacts, find overlaps, or merge unique lists.',
+        listALabel: 'List A',
+        listBLabel: 'List B',
+        opDiff: 'A − B (Only in A)',
+        opIntersect: 'A ∩ B (In Both)',
+        opUnion: 'A ∪ B (Unique Union)',
+        opOnlyB: 'B − A (Only in B)',
+        runSetOpBtn: 'Compute',
+        setOpSummary: 'A: {a} • B: {b} • Result: {r}',
+        sendToBlastBtn: 'To Bulk Sender',
+        copyResultBtn: 'Copy Result',
+        formatterTitle: 'Text Transformer & URL Tracking Cleaner',
+        formatterDesc: 'Apply WhatsApp formatting, clean lines, or strip tracking query params (utm_*, fbclid, gclid, igsh, si).',
+        formatterPlaceholder: 'Paste text or URLs here...',
+        applyToComposerBtn: 'Insert into Active Chat',
+        cleanLinksBtn: 'Clean Links',
+        splitBtn: 'Split Long Message',
+        splitMaxLabel: 'Max chars/part',
+        splitterTitle: 'Long Message Splitter',
+        extractorTitle: 'Active Chat Entity Extractor & Stats',
+        extractorDesc: 'Extract URLs, emails, phone numbers, hashtags, and message counts from the visible #main DOM.',
+        scanChatBtn: 'Scan Active Chat',
+        statsMessages: 'Messages',
+        statsInOut: 'In / Out',
+        statsWords: 'Words',
+        statsMedia: 'Media',
+        urlsLabel: 'Links',
+        phonesLabel: 'Phone Numbers',
+        emailsLabel: 'Emails',
+        hashtagsLabel: 'Hashtags',
+        sendPhonesToCheckerBtn: 'Send Numbers to Checker',
+        waMeTitle: 'wa.me Click-to-Chat Link Builder',
+        waMePhonePlaceholder: 'Phone (e.g. 08123456789)',
+        waMeTextPlaceholder: 'Optional pre-filled text...',
+        waMeGenBtn: 'Build Link',
+        copiedToast: 'Copied to clipboard.',
+        insertedToast: 'Text inserted into active composer.',
+        noComposerToast: 'Open a chat first.'
+      },
+      snapshots: {
+        title: 'Automatic Snapshot History (Rollback)',
+        desc: 'Last 5 snapshots saved automatically before restore or reset.',
+        restoreBtn: 'Rollback',
+        emptyNotice: 'No snapshots saved yet.',
+        restoreToast: 'Snapshot restored.'
       },
       notes: {
         title: 'Local Contact Notes',
@@ -1749,7 +2298,27 @@
         shortcutPalette: 'Ctrl + Shift + K — Quick Command Palette',
         shortcutLock: 'Ctrl + Shift + L — Lock Screen PIN',
         shortcutBlur: 'Ctrl + Shift + B — Toggle Privacy Blur',
+        shortcutZen: 'Ctrl + Shift + Z — Focus / Zen Mode (Hide Sidebar)',
+        shortcutBossKey: 'Ctrl + Alt + W — Global Boss Key (Hide/Show All)',
         shortcutZoom: 'Ctrl + (+/-/0) — Adjust Window Zoom',
+        contentProtectionTitle: 'Screen-Capture Protection (Anti-Screenshot)',
+        contentProtectionDesc: 'Enables OS Content Protection so windows stay hidden from screenshots and screen-sharing.',
+        bossKeyTitle: 'Global Boss Key (Ctrl + Alt + W)',
+        bossKeyDesc: 'System-wide shortcut to instantly hide or restore all XenoWA windows.',
+        opacityTitle: 'Window Opacity',
+        opacityDesc: 'Adjust window translucency (40%–100%) for side-by-side multitasking.',
+        proxyLabel: 'Proxy',
+        proxyPlaceholder: 'direct or socks5://127.0.0.1:9050',
+        proxySaveBtn: 'Set Proxy',
+        proxyInvalidErr: 'Invalid proxy format. Use "direct" or http/https/socks4/socks5://host:port.',
+        proxySavedToast: 'Profile proxy updated.',
+        muteBtn: 'Mute',
+        unmuteBtn: 'Unmute',
+        storageTitle: 'Per-Profile Disk Usage',
+        storageDesc: 'Disk size of each account session & cache partition folder.',
+        storageRefreshBtn: 'Recalculate',
+        saveDiagFileBtn: 'Save Diagnostics Report (.txt)',
+        diagSavedToast: 'Diagnostics report saved.',
         diagnosticsTitle: 'DOM Selector Diagnostics',
         diagnosticsDesc: 'Inspect in real time whether WhatsApp Web selectors used by XenoWA are visible in the current session.',
         runDiagnosticsBtn: 'Run Diagnostics',
@@ -1827,6 +2396,7 @@
       },
       modal: {
         lockTooltip: 'Lock Screen (Ctrl+Shift+L)',
+        zenToggle: 'Focus Mode (Ctrl+Shift+Z)',
         autoReplyOn: 'Auto-Reply On',
         autoReplyOff: 'Auto-Reply Off',
         diagnosticsLink: 'Diagnostics'
@@ -1835,6 +2405,8 @@
         placeholder: 'Search tabs, profiles, or quick actions...',
         empty: 'No matching commands.',
         toggleBlur: 'Toggle Privacy Blur',
+        toggleZen: 'Toggle Focus Mode (Hide Sidebar)',
+        pasteClipboardPhone: 'Open Chat from Clipboard Phone',
         openDirect: 'Open Direct Chat',
         runDiagnostics: 'Run DOM Diagnostics'
       },
@@ -1854,6 +2426,8 @@
   // ========================================================
   const STATE_KEY = 'xenowa_settings';
   const LANG_KEY = 'xenowa_language';
+  const SNAPSHOTS_KEY = 'xenowa_snapshots';
+  const MAX_SNAPSHOTS = 5;
 
   const BOOTSTRAP = window.__XENOWA_BOOTSTRAP || {};
   const LOGO_SRC = BOOTSTRAP.logoDataUrl || '';
@@ -1963,6 +2537,40 @@
     root.classList.toggle('rk-blur-contacts', Boolean(settings.blurContacts));
     root.classList.toggle('rk-blur-messages', Boolean(settings.blurMessages));
     root.classList.toggle('rk-blur-media', Boolean(settings.blurMedia));
+  }
+
+  function toggleZenMode() {
+    const root = document.documentElement;
+    const isZen = root.classList.toggle('xenowa-zen-mode');
+    return isZen;
+  }
+
+  function loadConfigSnapshots() {
+    try {
+      const raw = localStorage.getItem(SNAPSHOTS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, MAX_SNAPSHOTS) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveConfigSnapshot(reason = 'manual') {
+    try {
+      const current = loadConfigSnapshots();
+      const entry = {
+        id: `snap_${Date.now()}`,
+        reason: String(reason || 'manual').slice(0, 40),
+        createdAt: new Date().toISOString(),
+        settings: JSON.parse(JSON.stringify(settings))
+      };
+      const next = [entry, ...current].slice(0, MAX_SNAPSHOTS);
+      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next));
+      return next;
+    } catch {
+      return [];
+    }
   }
 
   function syncThemeWithWhatsApp() {
@@ -3317,6 +3925,7 @@
 
       if (!settings.enableAutoResponder) return;
       if (isBlastRunning || isCheckerRunning) return;
+      if (settings.autoReplySchedule && !isWithinBusinessHours(settings.autoReplySchedule, new Date())) return;
       if (Date.now() < chatSwitchGraceUntil) {
         markExistingMessagesSeen();
         return;
@@ -3914,6 +4523,50 @@
       previewBox.style.display = 'block';
     };
 
+    const analyzeBtn = backdrop.querySelector('#rkBlastAnalyzeBtn');
+    const riskBox = backdrop.querySelector('#rkBlastRiskBox');
+    if (analyzeBtn && riskBox) {
+      analyzeBtn.onclick = () => {
+        const t = getI18n();
+        const rawMsg = messageArea.value.trim();
+        if (!rawMsg) {
+          riskBox.style.display = 'none';
+          return;
+        }
+        const report = analyzeMessageRisk(rawMsg);
+        const levelLabel = report.level === 'high'
+          ? t.blast.riskHigh
+          : (report.level === 'medium' ? t.blast.riskMedium : t.blast.riskLow);
+        const summary = t.blast.riskSummary
+          .replace('{score}', report.score)
+          .replace('{combos}', report.spintaxCombos)
+          .replace('{len}', report.length)
+          .replace('{caps}', report.capsRatio)
+          .replace('{urls}', report.urlCount);
+        const warningItems = report.warnings.map((code) => {
+          let label = t.blast.riskWarnings[code] || code;
+          if (code === 'unknown_vars') {
+            label = label.replace('{vars}', report.unknownVars.join(', '));
+          }
+          return `<li>${escapeHtml(label)}</li>`;
+        }).join('');
+        const samples = report.spintaxCombos > 1 ? generateSpintaxSamples(rawMsg, 4) : [];
+        const samplesHtml = samples.length > 0
+          ? `<div class="rk-hint" style="margin-top:4px; font-weight:600;">${escapeHtml(t.blast.samplesTitle)}</div>` +
+            samples.map((s) => `<div class="rk-sample-item">${escapeHtml(s)}</div>`).join('')
+          : '';
+        riskBox.innerHTML = `
+          <div class="rk-risk-header">
+            <span class="rk-risk-badge ${escapeHtml(report.level)}">${escapeHtml(levelLabel)}</span>
+            <span class="rk-hint">${escapeHtml(summary)}</span>
+          </div>
+          ${warningItems ? `<ul class="rk-risk-list">${warningItems}</ul>` : ''}
+          ${samplesHtml}
+        `;
+        riskBox.style.display = 'flex';
+      };
+    }
+
     backdrop.querySelector('#rkBlastClearLogBtn').onclick = () => {
       blastJobState.logs = [];
       consoleEl.innerHTML = '';
@@ -4373,6 +5026,46 @@
       };
     }
 
+    // Business-Hours Schedule controls
+    const schedEnabled = backdrop.querySelector('#rkSchedEnabled');
+    const schedMode = backdrop.querySelector('#rkSchedMode');
+    const schedStart = backdrop.querySelector('#rkSchedStart');
+    const schedEnd = backdrop.querySelector('#rkSchedEnd');
+    const schedDayWrap = backdrop.querySelector('#rkSchedDays');
+
+    const saveSchedulePatch = (patch) => {
+      const merged = { ...(settings.autoReplySchedule || {}), ...patch };
+      settings.autoReplySchedule = sanitizeAutoReplySchedule(merged);
+      saveSettings();
+    };
+
+    if (schedEnabled && schedMode && schedStart && schedEnd && schedDayWrap) {
+      const curSched = sanitizeAutoReplySchedule(settings.autoReplySchedule);
+      schedEnabled.checked = curSched.enabled;
+      schedMode.value = curSched.mode;
+      schedStart.value = curSched.start;
+      schedEnd.value = curSched.end;
+      const dayLabels = getI18n().autoReply.scheduleDays;
+      schedDayWrap.innerHTML = dayLabels.map((lbl, idx) =>
+        `<button type="button" class="rk-day-chip ${curSched.days.includes(idx) ? 'active' : ''}" data-day="${idx}">${escapeHtml(lbl)}</button>`
+      ).join('');
+      schedDayWrap.querySelectorAll('.rk-day-chip').forEach((chip) => {
+        chip.onclick = () => {
+          chip.classList.toggle('active');
+          const activeDays = Array.from(schedDayWrap.querySelectorAll('.rk-day-chip.active')).map((c) => Number(c.dataset.day));
+          if (activeDays.length === 0) {
+            chip.classList.add('active');
+            return;
+          }
+          saveSchedulePatch({ days: activeDays });
+        };
+      });
+      schedEnabled.onchange = (e) => saveSchedulePatch({ enabled: e.target.checked });
+      schedMode.onchange = (e) => saveSchedulePatch({ mode: e.target.value });
+      schedStart.onchange = (e) => saveSchedulePatch({ start: e.target.value });
+      schedEnd.onchange = (e) => saveSchedulePatch({ end: e.target.value });
+    }
+
     function matchLabel(type) {
       const t = getI18n();
       if (type === 'exact') return t.autoReply.matchExact;
@@ -4529,13 +5222,16 @@
     const tableBody = backdrop.querySelector('#rkExportTableBody');
     const countBadge = backdrop.querySelector('#rkExportCountBadge');
     const searchInput = backdrop.querySelector('#rkExportSearch');
+    const sortSelect = backdrop.querySelector('#rkExportSort');
 
     function getFilteredContacts() {
       const q = (activeExportSearch || '').trim().toLowerCase();
-      if (!q) return exportedContactsList;
-      return exportedContactsList.filter(
-        (c) => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q)
-      );
+      const filtered = !q
+        ? exportedContactsList
+        : exportedContactsList.filter(
+            (c) => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q)
+          );
+      return sortContacts(filtered, sortSelect?.value || 'name_asc');
     }
 
     function renderExportTable() {
@@ -4558,6 +5254,9 @@
         activeExportSearch = searchInput.value;
         renderExportTable();
       };
+    }
+    if (sortSelect) {
+      sortSelect.onchange = renderExportTable;
     }
 
     fetchGroupBtn.onclick = async () => {
@@ -4995,6 +5694,193 @@
     renderReminders();
   }
 
+  // ---- TAB: Power-User Local Tools ----
+  function initToolsSuite(backdrop) {
+    // 1. Phone List Set Calculator
+    const listA = backdrop.querySelector('#rkToolSetA');
+    const listB = backdrop.querySelector('#rkToolSetB');
+    const opSel = backdrop.querySelector('#rkToolSetOp');
+    const setOut = backdrop.querySelector('#rkToolSetOut');
+    const setSum = backdrop.querySelector('#rkToolSetSummary');
+    const runSetBtn = backdrop.querySelector('#rkToolSetRunBtn');
+    const copySetBtn = backdrop.querySelector('#rkToolSetCopyBtn');
+    const sendSetBtn = backdrop.querySelector('#rkToolSetToBlastBtn');
+
+    if (runSetBtn && listA && listB && opSel && setOut && setSum) {
+      runSetBtn.onclick = () => {
+        const res = computePhoneSetOp(listA.value, listB.value, opSel.value, settings.defaultCountryCode);
+        setOut.value = res.result.join('\n');
+        setSum.textContent = getI18n().tools.setOpSummary
+          .replace('{a}', res.countA)
+          .replace('{b}', res.countB)
+          .replace('{r}', res.result.length);
+      };
+    }
+    if (copySetBtn && setOut) {
+      copySetBtn.onclick = async () => {
+        if (!setOut.value.trim()) return;
+        await copyToClipboard(setOut.value);
+        showToast(getI18n().tabs.tools, getI18n().tools.copiedToast, 'online');
+      };
+    }
+    if (sendSetBtn && setOut) {
+      sendSetBtn.onclick = () => {
+        if (!setOut.value.trim()) return;
+        const blastTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="blastTab"]');
+        const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
+        if (blastTabBtn && blastNumbers) {
+          blastNumbers.value = setOut.value;
+          blastNumbers.dispatchEvent(new Event('input'));
+          blastTabBtn.click();
+        }
+      };
+    }
+
+    // 2. Text Transformer & URL Tracking Cleaner + Long Message Splitter
+    const fmtInput = backdrop.querySelector('#rkToolFmtInput');
+    const splitMax = backdrop.querySelector('#rkToolSplitMax');
+    const splitOut = backdrop.querySelector('#rkToolSplitOut');
+
+    backdrop.querySelectorAll('[data-fmt-action]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!fmtInput) return;
+        fmtInput.value = transformText(fmtInput.value, btn.dataset.fmtAction);
+      };
+    });
+
+    const cleanLinksBtn = backdrop.querySelector('#rkToolCleanLinksBtn');
+    if (cleanLinksBtn && fmtInput) {
+      cleanLinksBtn.onclick = () => {
+        fmtInput.value = cleanTrackingParamsInText(fmtInput.value);
+      };
+    }
+
+    const splitBtn = backdrop.querySelector('#rkToolSplitBtn');
+    if (splitBtn && fmtInput && splitOut) {
+      splitBtn.onclick = () => {
+        const parts = splitLongMessage(fmtInput.value, splitMax?.value || 800, true);
+        splitOut.innerHTML = parts.map((chunk) => `
+          <div class="rk-sample-item">${escapeHtml(chunk)}</div>
+        `).join('');
+        splitOut.style.display = parts.length > 0 ? 'flex' : 'none';
+      };
+    }
+
+    const insertComposerBtn = backdrop.querySelector('#rkToolInsertComposerBtn');
+    if (insertComposerBtn && fmtInput) {
+      insertComposerBtn.onclick = () => {
+        const t = getI18n();
+        const text = fmtInput.value;
+        if (!text.trim()) return;
+        const composer = document.querySelector('#main footer div[contenteditable="true"]') ||
+                         document.querySelector('#main footer div[role="textbox"]');
+        if (!composer) {
+          showToast(t.tabs.tools, t.tools.noComposerToast, 'warn');
+          return;
+        }
+        composer.focus();
+        document.execCommand('insertText', false, text);
+        showToast(t.tabs.tools, t.tools.insertedToast, 'online');
+        backdrop.remove();
+      };
+    }
+
+    // 3. Active Chat Entity Extractor & DOM Stats
+    const scanChatBtn = backdrop.querySelector('#rkToolScanChatBtn');
+    const statsGrid = backdrop.querySelector('#rkToolChatStats');
+    const entityWrap = backdrop.querySelector('#rkToolEntitiesWrap');
+    const sendExtractedBtn = backdrop.querySelector('#rkToolExtractedToCheckerBtn');
+    let extractedPhonesCache = [];
+
+    if (scanChatBtn && statsGrid && entityWrap) {
+      scanChatBtn.onclick = () => {
+        const t = getI18n();
+        const mainEl = document.querySelector('#main');
+        if (!mainEl) {
+          showToast(t.tabs.tools, t.tools.noComposerToast, 'warn');
+          return;
+        }
+        const msgContainers = mainEl.querySelectorAll('div[data-testid="msg-container"], .message-in, .message-out');
+        let inCount = 0;
+        let outCount = 0;
+        let mediaCount = 0;
+        const texts = [];
+        msgContainers.forEach((node) => {
+          if (node.classList?.contains('message-in')) inCount++;
+          else if (node.classList?.contains('message-out')) outCount++;
+          if (node.querySelector('img[src], video[src], audio')) mediaCount++;
+          const txt = (node.innerText || '').trim();
+          if (txt) texts.push(txt);
+        });
+        const joined = texts.join('\n');
+        const wordCount = joined.trim() ? joined.trim().split(/\s+/).length : 0;
+        const entities = extractEntitiesFromText(joined, settings.defaultCountryCode);
+        extractedPhonesCache = entities.phones;
+
+        statsGrid.innerHTML = `
+          <div class="rk-stat-card"><div class="rk-stat-value">${msgContainers.length}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsMessages)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${inCount} / ${outCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsInOut)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${wordCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsWords)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${mediaCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsMedia)}</div></div>
+        `;
+        statsGrid.style.display = 'grid';
+
+        const makeBox = (label, items) => items.length > 0
+          ? `<div class="rk-entity-box"><div class="rk-entity-title">${escapeHtml(label)} (${items.length})</div><div class="rk-entity-list">${escapeHtml(items.join('\n'))}</div></div>`
+          : '';
+        entityWrap.innerHTML = [
+          makeBox(t.tools.urlsLabel, entities.urls),
+          makeBox(t.tools.phonesLabel, entities.phones),
+          makeBox(t.tools.emailsLabel, entities.emails),
+          makeBox(t.tools.hashtagsLabel, entities.hashtags)
+        ].join('');
+        entityWrap.style.display = 'flex';
+        if (sendExtractedBtn) {
+          sendExtractedBtn.style.display = extractedPhonesCache.length > 0 ? 'inline-flex' : 'none';
+        }
+      };
+    }
+    if (sendExtractedBtn) {
+      sendExtractedBtn.onclick = () => {
+        if (extractedPhonesCache.length === 0) return;
+        const checkerTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="checkerTab"]');
+        const checkerInput = backdrop.querySelector('#rkCheckerInputNumbers');
+        if (checkerTabBtn && checkerInput) {
+          checkerInput.value = extractedPhonesCache.join('\n');
+          checkerInput.dispatchEvent(new Event('input'));
+          checkerTabBtn.click();
+        }
+      };
+    }
+
+    // 4. wa.me Click-to-Chat Link Builder
+    const waPhone = backdrop.querySelector('#rkToolWaMePhone');
+    const waText = backdrop.querySelector('#rkToolWaMeText');
+    const waGenBtn = backdrop.querySelector('#rkToolWaMeGenBtn');
+    const waOut = backdrop.querySelector('#rkToolWaMeOut');
+    const waCopyBtn = backdrop.querySelector('#rkToolWaMeCopyBtn');
+
+    if (waGenBtn && waPhone && waOut) {
+      waGenBtn.onclick = () => {
+        const link = buildWaMeLink(waPhone.value, waText?.value || '', settings.defaultCountryCode);
+        if (!link) {
+          showToast(getI18n().tabs.tools, getI18n().directChat.invalidNotice, 'warn');
+          return;
+        }
+        waOut.textContent = link;
+        waOut.style.display = 'block';
+        if (waCopyBtn) waCopyBtn.style.display = 'inline-flex';
+      };
+    }
+    if (waCopyBtn && waOut) {
+      waCopyBtn.onclick = async () => {
+        if (!waOut.textContent) return;
+        await copyToClipboard(waOut.textContent);
+        showToast(getI18n().tabs.tools, getI18n().tools.copiedToast, 'online');
+      };
+    }
+  }
+
   // ---- TAB 8: Desktop, Profiles & Diagnostics ----
   async function initDesktopSuite(backdrop) {
     const infoGrid = backdrop.querySelector('#rkDesktopInfoGrid');
@@ -5004,6 +5890,10 @@
     const alwaysOnTopToggle = backdrop.querySelector('#rkToggleAlwaysOnTop');
     const launchAtLoginToggle = backdrop.querySelector('#rkToggleLaunchAtLogin');
     const hwAccelToggle = backdrop.querySelector('#rkToggleHwAccel');
+    const contentProtToggle = backdrop.querySelector('#rkToggleContentProtection');
+    const bossKeyToggle = backdrop.querySelector('#rkToggleGlobalBossKey');
+    const opacitySlider = backdrop.querySelector('#rkWindowOpacitySlider');
+    const opacityValueEl = backdrop.querySelector('#rkWindowOpacityValue');
     const spellSelect = backdrop.querySelector('#rkSelectSpellLang');
     const zoomValueEl = backdrop.querySelector('#rkZoomValue');
     const openDataBtn = backdrop.querySelector('#rkOpenUserDataBtn');
@@ -5011,6 +5901,9 @@
     const addProfileBtn = backdrop.querySelector('#rkAddProfileBtn');
     const diagListEl = backdrop.querySelector('#rkDiagnosticsList');
     const copyDiagBtn = backdrop.querySelector('#rkCopyDiagBtn');
+    const saveDiagFileBtn = backdrop.querySelector('#rkSaveDiagFileBtn');
+    const storageListEl = backdrop.querySelector('#rkStorageStatsList');
+    const storageRefreshBtn = backdrop.querySelector('#rkRefreshStorageBtn');
 
     let lastDiagReport = '';
 
@@ -5026,7 +5919,7 @@
     }
 
     const t = getI18n();
-    const version = info?.version || BOOTSTRAP.appVersion || '2.1.0';
+    const version = info?.version || BOOTSTRAP.appVersion || '3.0.0';
     const electronVer = info?.electron || BOOTSTRAP.electronVersion || '-';
     const chromeVer = info?.chrome || BOOTSTRAP.chromeVersion || '-';
     const nodeVer = info?.node || BOOTSTRAP.nodeVersion || '-';
@@ -5077,6 +5970,13 @@
       if (alwaysOnTopToggle) alwaysOnTopToggle.checked = Boolean(prefs.alwaysOnTop);
       if (launchAtLoginToggle) launchAtLoginToggle.checked = Boolean(prefs.launchAtLogin);
       if (hwAccelToggle) hwAccelToggle.checked = prefs.hardwareAcceleration !== false;
+      if (contentProtToggle) contentProtToggle.checked = Boolean(prefs.contentProtection);
+      if (bossKeyToggle) bossKeyToggle.checked = Boolean(prefs.globalBossKeyEnabled);
+      if (opacitySlider) {
+        const opVal = typeof prefs.windowOpacity === 'number' ? prefs.windowOpacity : 1.0;
+        opacitySlider.value = String(Math.round(opVal * 100));
+        if (opacityValueEl) opacityValueEl.textContent = `${Math.round(opVal * 100)}%`;
+      }
       if (spellSelect && Array.isArray(prefs.spellcheckLanguages)) {
         const joined = prefs.spellcheckLanguages.join(',');
         if (['id,en-US', 'id', 'en-US'].includes(joined)) {
@@ -5090,6 +5990,21 @@
     bindPrefToggle(alwaysOnTopToggle, 'alwaysOnTop');
     bindPrefToggle(launchAtLoginToggle, 'launchAtLogin');
     bindPrefToggle(hwAccelToggle, 'hardwareAcceleration');
+    bindPrefToggle(contentProtToggle, 'contentProtection');
+    bindPrefToggle(bossKeyToggle, 'globalBossKeyEnabled');
+
+    if (opacitySlider) {
+      opacitySlider.oninput = () => {
+        if (opacityValueEl) opacityValueEl.textContent = `${opacitySlider.value}%`;
+      };
+      opacitySlider.onchange = async () => {
+        if (window.electronAPI?.saveDesktopPrefs) {
+          const op = Math.max(0.4, Math.min(1.0, Number(opacitySlider.value) / 100));
+          await window.electronAPI.saveDesktopPrefs({ windowOpacity: op });
+          showToast(getI18n().tabs.desktop, getI18n().desktop.restartNotice, 'online');
+        }
+      };
+    }
 
     if (spellSelect) {
       spellSelect.onchange = async () => {
@@ -5122,10 +6037,16 @@
           </label>
           <button type="button" class="rk-btn-secondary rk-btn-sm rk-save-profile-name">${escapeHtml(tNow.desktop.saveBtn)}</button>
           <button type="button" class="rk-btn-primary rk-btn-sm rk-open-profile-btn">${escapeHtml(tNow.desktop.openBtn)}</button>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-mute-profile-btn" data-muted="${p.muted ? '1' : '0'}">${escapeHtml(p.muted ? tNow.desktop.unmuteBtn : tNow.desktop.muteBtn)}</button>
           <button type="button" class="rk-btn-secondary rk-btn-sm rk-reset-session-btn">${escapeHtml(tNow.desktop.resetSessionBtn)}</button>
           ${String(p.id) !== '1'
             ? `<button type="button" class="rk-btn-danger rk-btn-sm rk-remove-profile-btn">${escapeHtml(tNow.desktop.removeBtn)}</button>`
             : ''}
+          <div class="rk-proxy-row">
+            <span class="rk-hint" style="min-width:38px;">${escapeHtml(tNow.desktop.proxyLabel)}:</span>
+            <input type="text" class="rk-text-input rk-proxy-input" value="${escapeHtml(p.proxy || '')}" placeholder="${escapeHtml(tNow.desktop.proxyPlaceholder)}">
+            <button type="button" class="rk-btn-secondary rk-btn-sm rk-save-proxy-btn">${escapeHtml(tNow.desktop.proxySaveBtn)}</button>
+          </div>
         </div>
       `).join('');
 
@@ -5133,6 +6054,38 @@
         const pId = row.dataset.profileId;
         const nameInput = row.querySelector('.rk-profile-name-input');
         const startupChk = row.querySelector('.rk-profile-startup-chk');
+        const proxyInput = row.querySelector('.rk-proxy-input');
+        const saveProxyBtn = row.querySelector('.rk-save-proxy-btn');
+        const muteBtn = row.querySelector('.rk-mute-profile-btn');
+
+        if (muteBtn) {
+          muteBtn.onclick = async () => {
+            if (!window.electronAPI?.toggleProfileMute) return;
+            const nextMuted = muteBtn.dataset.muted !== '1';
+            const res = await window.electronAPI.toggleProfileMute(pId, nextMuted);
+            if (res?.success) {
+              if (res.profiles) currentProfiles = res.profiles;
+              muteBtn.dataset.muted = res.muted ? '1' : '0';
+              const tM = getI18n();
+              muteBtn.textContent = res.muted ? tM.desktop.unmuteBtn : tM.desktop.muteBtn;
+            }
+          };
+        }
+
+        if (saveProxyBtn && proxyInput) {
+          saveProxyBtn.onclick = async () => {
+            if (!window.electronAPI?.setProfileProxy) return;
+            const res = await window.electronAPI.setProfileProxy(pId, proxyInput.value);
+            const tP = getI18n();
+            if (res?.success) {
+              if (res.profiles) currentProfiles = res.profiles;
+              proxyInput.value = res.proxy === 'direct' ? '' : (res.proxy || '');
+              showToast(tP.tabs.desktop, tP.desktop.proxySavedToast, 'online');
+            } else {
+              showToast(tP.tabs.desktop, tP.desktop.proxyInvalidErr, 'error');
+            }
+          };
+        }
 
         if (startupChk) {
           startupChk.onchange = async () => {
@@ -5238,6 +6191,7 @@
         ...checks.map((c) => `- ${c.key}: ${c.found ? 'OK' : 'NOT_VISIBLE'}${c.count !== undefined ? ` (${c.count})` : ''}`)
       ].join('\n');
       copyDiagBtn.disabled = false;
+      if (saveDiagFileBtn) saveDiagFileBtn.disabled = false;
     };
 
     copyDiagBtn.onclick = async () => {
@@ -5245,6 +6199,46 @@
       await copyToClipboard(lastDiagReport);
       showToast(getI18n().tabs.desktop, getI18n().desktop.diagCopied, 'online');
     };
+
+    if (saveDiagFileBtn) {
+      saveDiagFileBtn.onclick = async () => {
+        if (!lastDiagReport) return;
+        const tD = getI18n();
+        if (window.electronAPI?.saveDiagnosticFile) {
+          const res = await window.electronAPI.saveDiagnosticFile(lastDiagReport);
+          if (res?.success) {
+            showToast(tD.tabs.desktop, tD.desktop.diagSavedToast, 'online');
+          }
+        } else {
+          downloadFile(lastDiagReport, `xenowa-diagnostics-${Date.now()}.txt`, 'text/plain;charset=utf-8;');
+          showToast(tD.tabs.desktop, tD.desktop.diagSavedToast, 'online');
+        }
+      };
+    }
+
+    const loadStorageStats = async () => {
+      if (!storageListEl || !window.electronAPI?.getStorageStats) return;
+      try {
+        const res = await window.electronAPI.getStorageStats();
+        const stats = Array.isArray(res?.stats) ? res.stats : [];
+        if (stats.length === 0) {
+          storageListEl.innerHTML = '';
+          return;
+        }
+        storageListEl.innerHTML = stats.map((s) => `
+          <div class="rk-storage-row">
+            <span>#${escapeHtml(s.id)} ${escapeHtml(s.name)}</span>
+            <span style="font-family:var(--rk-mono); color:var(--rk-emerald);">${escapeHtml(s.formatted)}</span>
+          </div>
+        `).join('');
+      } catch {
+        // Ignore bridge errors
+      }
+    };
+    if (storageRefreshBtn) {
+      storageRefreshBtn.onclick = loadStorageStats;
+    }
+    loadStorageStats();
   }
 
 
@@ -5279,7 +6273,8 @@
         'rkBlastNumbers', 'rkBlastMessage', 'rkBlastPresetName', 'rkCheckerInputNumbers',
         'rkAutotextSearch', 'rkNotesSearch', 'rkExportSearch',
         'rkNoteContactInput', 'rkNotePhoneInput', 'rkNoteTextInput',
-        'rkInputRuleKeyword', 'rkInputRuleReplyText', 'rkAutoReplyTestInput'
+        'rkInputRuleKeyword', 'rkInputRuleReplyText', 'rkAutoReplyTestInput',
+        'rkToolSetA', 'rkToolSetB', 'rkToolFmtInput', 'rkToolWaMePhone', 'rkToolWaMeText'
       ];
       const savedValues = {};
       preservedIds.forEach((id) => {
@@ -5345,6 +6340,7 @@
       { id: 'tab_features', label: `${t.title} — ${t.tabs.general}`, keywords: 'features settings fitur', shortcut: 'Ctrl+Shift+S', run: () => openSettingsModal('featuresTab') },
       { id: 'tab_autotext', label: t.tabs.autotext, keywords: 'quick reply template /', run: () => openSettingsModal('autotextTab') },
       { id: 'tab_notes', label: `${t.tabs.notes} & ${t.notes.remindersTitle}`, keywords: 'crm catatan reminder follow up', run: () => openSettingsModal('notesTab') },
+      { id: 'tab_tools', label: t.tabs.tools, keywords: 'tools alat set diff formatter url clean split wa.me extractor', run: () => openSettingsModal('toolsTab') },
       { id: 'tab_blast', label: t.tabs.blast, keywords: 'bulk sender broadcast massal', run: () => openSettingsModal('blastTab') },
       { id: 'tab_checker', label: t.tabs.checker, keywords: 'verify check nomor', run: () => openSettingsModal('checkerTab') },
       { id: 'tab_autoreply', label: t.tabs.autoReply, keywords: 'bot responder', run: () => openSettingsModal('autoReplyTab') },
@@ -5361,6 +6357,27 @@
           settings.blurMessages = next;
           settings.blurMedia = next;
           saveSettings();
+        }
+      },
+      {
+        id: 'act_zen',
+        label: t.commandPalette.toggleZen,
+        keywords: 'zen focus sidebar hide fokus',
+        shortcut: 'Ctrl+Shift+Z',
+        run: () => toggleZenMode()
+      },
+      {
+        id: 'act_paste_phone',
+        label: t.commandPalette.pasteClipboardPhone,
+        keywords: 'clipboard paste phone direct chat nomor tempel',
+        run: async () => {
+          const text = window.electronAPI?.readClipboardText
+            ? await window.electronAPI.readClipboardText().catch(() => '')
+            : (navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '');
+          const m = String(text || '').match(/(\+?\d[\d\s\-()]{6,}\d)/);
+          if (!m || !openChatForPhone(m[1], { recordRecent: true })) {
+            showToast(t.sections.directChat, t.directChat.noPhoneInClipboard, 'warn');
+          }
         }
       },
       { id: 'act_lock', label: t.security.lockNow, keywords: 'pin security kunci', shortcut: 'Ctrl+Shift+L', run: () => lockApp() },
@@ -5476,9 +6493,12 @@
           <div class="rk-modal-title">
             ${logoHtml}
             <span>${escapeHtml(t.title)}</span>
-            <span class="rk-version-badge">v${escapeHtml(BOOTSTRAP.appVersion || '2.3.0')}</span>
+            <span class="rk-version-badge">v${escapeHtml(BOOTSTRAP.appVersion || '3.0.0')}</span>
           </div>
           <div class="xenowa-header-actions">
+            <button type="button" class="rk-icon-btn" id="rkHeaderZenBtn" title="${escapeHtml(t.modal.zenToggle)}" aria-label="${escapeHtml(t.modal.zenToggle)}">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 5v14h18V5H3zm16 12H5V7h14v10z"/></svg>
+            </button>
             <button type="button" class="rk-icon-btn" id="rkHeaderLockBtn" title="${escapeHtml(t.modal.lockTooltip)}" aria-label="${escapeHtml(t.modal.lockTooltip)}">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
             </button>
@@ -5494,6 +6514,7 @@
           <button type="button" class="rk-tab-button ${targetTabId === 'featuresTab' ? 'active' : ''}" data-tab="featuresTab">${escapeHtml(t.tabs.general)}</button>
           <button type="button" class="rk-tab-button ${targetTabId === 'autotextTab' ? 'active' : ''}" data-tab="autotextTab">${escapeHtml(t.tabs.autotext)}<span class="rk-tab-badge" data-tab-badge="autotextTab"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'notesTab' ? 'active' : ''}" data-tab="notesTab">${escapeHtml(t.tabs.notes)}<span class="rk-tab-badge" data-tab-badge="notesTab"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'toolsTab' ? 'active' : ''}" data-tab="toolsTab">${escapeHtml(t.tabs.tools)}</button>
           <button type="button" class="rk-tab-button ${targetTabId === 'blastTab' ? 'active' : ''}" data-tab="blastTab">${escapeHtml(t.tabs.blast)}<span class="rk-tab-live-dot" data-tab-dot="blastTab" style="display:none;"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'checkerTab' ? 'active' : ''}" data-tab="checkerTab">${escapeHtml(t.tabs.checker)}<span class="rk-tab-live-dot" data-tab-dot="checkerTab" style="display:none;"></span></button>
           <button type="button" class="rk-tab-button ${targetTabId === 'autoReplyTab' ? 'active' : ''}" data-tab="autoReplyTab">${escapeHtml(t.tabs.autoReply)}<span class="rk-tab-badge" data-tab-badge="autoReplyTab"></span></button>
@@ -5507,6 +6528,7 @@
             <div class="xenowa-group-title">${escapeHtml(t.sections.directChat)}</div>
             <div class="xenowa-direct-chat-box">
               <input type="tel" id="rkDirectPhoneInput" class="xenowa-direct-chat-input" placeholder="${escapeHtml(t.directChat.placeholder)}">
+              <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkPasteDirectPhoneBtn">${escapeHtml(t.directChat.pasteClipboardBtn)}</button>
               <button type="button" class="xenowa-direct-chat-btn" id="rkStartDirectChatBtn">${escapeHtml(t.directChat.button)}</button>
             </div>
             <div id="rkRecentDirectChats" class="rk-recent-chips" style="display:none;"></div>
@@ -5637,6 +6659,9 @@
                 <button type="button" class="rk-btn-secondary" id="rkMergeSettingsBtn" style="flex:1;">${escapeHtml(t.backup.mergeBtn)}</button>
                 <button type="button" class="rk-btn-secondary" id="rkRestoreSettingsBtn" style="flex:1;">${escapeHtml(t.backup.restoreBtn)}</button>
               </div>
+              <div class="rk-hint" style="margin-top:6px; font-weight:600; color:var(--rk-text-primary);">${escapeHtml(t.snapshots.title)}</div>
+              <div class="rk-hint">${escapeHtml(t.snapshots.desc)}</div>
+              <div id="rkSnapshotsList" class="rk-snapshot-list"></div>
             </div>
 
             <div class="xenowa-group-title">${escapeHtml(t.sections.storage)}</div>
@@ -5759,6 +6784,89 @@
             </div>
           </div>
 
+          <!-- TAB: Power-User Local Tools -->
+          <div class="rk-tab-pane ${targetTabId === 'toolsTab' ? 'active' : ''}" id="toolsTab">
+            <div class="xenowa-group-title">${escapeHtml(t.tools.setOpTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.setOpDesc)}</div>
+              <div class="rk-grid-2">
+                <div class="rk-input-group">
+                  <label for="rkToolSetA">${escapeHtml(t.tools.listALabel)}</label>
+                  <textarea id="rkToolSetA" class="rk-text-input" style="height:76px; resize:vertical;" placeholder="08123456789"></textarea>
+                </div>
+                <div class="rk-input-group">
+                  <label for="rkToolSetB">${escapeHtml(t.tools.listBLabel)}</label>
+                  <textarea id="rkToolSetB" class="rk-text-input" style="height:76px; resize:vertical;" placeholder="628123456789"></textarea>
+                </div>
+              </div>
+              <div class="rk-tool-btn-row" style="align-items:center;">
+                <select id="rkToolSetOp" class="rk-select" style="flex:1; min-width:160px;">
+                  <option value="diff">${escapeHtml(t.tools.opDiff)}</option>
+                  <option value="intersect">${escapeHtml(t.tools.opIntersect)}</option>
+                  <option value="union">${escapeHtml(t.tools.opUnion)}</option>
+                  <option value="onlyB">${escapeHtml(t.tools.opOnlyB)}</option>
+                </select>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolSetRunBtn">${escapeHtml(t.tools.runSetOpBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSetCopyBtn">${escapeHtml(t.tools.copyResultBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSetToBlastBtn">${escapeHtml(t.tools.sendToBlastBtn)}</button>
+              </div>
+              <div id="rkToolSetSummary" class="rk-hint"></div>
+              <textarea id="rkToolSetOut" class="rk-checker-result-textarea" readonly></textarea>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.formatterTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.formatterDesc)}</div>
+              <textarea id="rkToolFmtInput" class="rk-text-input" style="height:90px; resize:vertical;" placeholder="${escapeHtml(t.tools.formatterPlaceholder)}"></textarea>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="bold">*B*</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="italic">_I_</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="strike">~S~</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="mono">\`M\`</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="codeblock">\`\`\`</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="strip">Plain</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="upper">ABC</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="lower">abc</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="title">Title</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="dedup">Dedup</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="sort">A–Z</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" data-fmt-action="trim">Trim</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolCleanLinksBtn">${escapeHtml(t.tools.cleanLinksBtn)}</button>
+              </div>
+              <div class="rk-tool-btn-row" style="align-items:center;">
+                <span class="rk-hint">${escapeHtml(t.tools.splitMaxLabel)}:</span>
+                <input type="number" id="rkToolSplitMax" class="rk-text-input" value="800" min="100" max="4000" style="width:76px;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolSplitBtn">${escapeHtml(t.tools.splitBtn)}</button>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolInsertComposerBtn">${escapeHtml(t.tools.applyToComposerBtn)}</button>
+              </div>
+              <div id="rkToolSplitOut" style="display:none; flex-direction:column; gap:6px;"></div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.extractorTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.tools.extractorDesc)}</div>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolScanChatBtn">${escapeHtml(t.tools.scanChatBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolExtractedToCheckerBtn" style="display:none;">${escapeHtml(t.tools.sendPhonesToCheckerBtn)}</button>
+              </div>
+              <div id="rkToolChatStats" class="rk-stat-grid" style="display:none; grid-template-columns:repeat(4, minmax(0,1fr));"></div>
+              <div id="rkToolEntitiesWrap" style="display:none; flex-direction:column; gap:6px;"></div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.tools.waMeTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-grid-2">
+                <input type="tel" id="rkToolWaMePhone" class="rk-text-input" placeholder="${escapeHtml(t.tools.waMePhonePlaceholder)}">
+                <input type="text" id="rkToolWaMeText" class="rk-text-input" placeholder="${escapeHtml(t.tools.waMeTextPlaceholder)}">
+              </div>
+              <div class="rk-tool-btn-row">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkToolWaMeGenBtn">${escapeHtml(t.tools.waMeGenBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkToolWaMeCopyBtn" style="display:none;">${escapeHtml(t.tools.copyResultBtn)}</button>
+              </div>
+              <div id="rkToolWaMeOut" class="rk-inline-link" style="display:none;"></div>
+            </div>
+          </div>
+
           <!-- TAB 3: Bulk Sender -->
           <div class="rk-tab-pane ${targetTabId === 'blastTab' ? 'active' : ''}" id="blastTab">
             <div class="rk-blast-banner">
@@ -5789,10 +6897,14 @@
             <div class="rk-input-group">
               <div class="rk-card-row">
                 <label for="rkBlastMessage" style="margin:0;">${escapeHtml(t.blast.messageLabel)}</label>
-                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastPreviewBtn">${escapeHtml(t.blast.previewBtn)}</button>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastAnalyzeBtn">${escapeHtml(t.blast.analyzeBtn)}</button>
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastPreviewBtn">${escapeHtml(t.blast.previewBtn)}</button>
+                </div>
               </div>
               <textarea id="rkBlastMessage" class="rk-text-input" style="height:88px; resize:vertical;" placeholder="${escapeHtml(t.blast.messagePlaceholder)}"></textarea>
               <div class="rk-hint">${escapeHtml(t.blast.spintaxHint)}</div>
+              <div id="rkBlastRiskBox" class="rk-risk-box" style="display:none;"></div>
               <div id="rkBlastPreviewBox" class="rk-preview-box" style="display:none;"></div>
             </div>
             <div class="rk-grid-2">
@@ -5913,6 +7025,27 @@
                 <input type="number" id="rkAutoReplyCooldown" class="rk-text-input" value="${escapeHtml(settings.autoResponderCooldown)}" min="1" max="1440" style="width:76px; text-align:center;">
               </div>
             </div>
+            <div class="rk-card">
+              <div class="rk-card-row">
+                <div class="xenowa-setting-name">${escapeHtml(t.autoReply.scheduleTitle)}</div>
+                <label class="rk-switch"><input type="checkbox" id="rkSchedEnabled"><span class="rk-slider"></span></label>
+              </div>
+              <div class="rk-grid-3">
+                <select id="rkSchedMode" class="rk-select">
+                  <option value="inside">${escapeHtml(t.autoReply.scheduleInside)}</option>
+                  <option value="outside">${escapeHtml(t.autoReply.scheduleOutside)}</option>
+                </select>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="rk-hint">${escapeHtml(t.autoReply.scheduleStart)}</span>
+                  <input type="time" id="rkSchedStart" class="rk-text-input" value="09:00">
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <span class="rk-hint">${escapeHtml(t.autoReply.scheduleEnd)}</span>
+                  <input type="time" id="rkSchedEnd" class="rk-text-input" value="18:00">
+                </div>
+              </div>
+              <div id="rkSchedDays" class="rk-day-chips"></div>
+            </div>
             <div class="rk-autoreply-form">
               <div style="font-weight:600; font-size:13px;">${escapeHtml(t.autoReply.addNewTitle)}</div>
               <input type="hidden" id="rkEditRuleId">
@@ -5970,7 +7103,15 @@
                 <div style="font-weight:600; font-size:13px;">${escapeHtml(t.export.resultsTitle)}</div>
                 <span id="rkExportCountBadge" class="rk-checker-badge valid">0</span>
               </div>
-              <input type="search" id="rkExportSearch" class="rk-text-input" placeholder="${escapeHtml(t.export.searchPlaceholder)}">
+              <div class="rk-grid-2">
+                <input type="search" id="rkExportSearch" class="rk-text-input" placeholder="${escapeHtml(t.export.searchPlaceholder)}">
+                <select id="rkExportSort" class="rk-select">
+                  <option value="name_asc">${escapeHtml(t.export.sortNameAsc)}</option>
+                  <option value="name_desc">${escapeHtml(t.export.sortNameDesc)}</option>
+                  <option value="phone_asc">${escapeHtml(t.export.sortPhoneAsc)}</option>
+                  <option value="role_admin">${escapeHtml(t.export.sortAdminFirst)}</option>
+                </select>
+              </div>
               <div class="rk-export-preview-box">
                 <table class="rk-export-preview-table">
                   <thead>
@@ -6035,6 +7176,30 @@
             </div>
             <div class="xenowa-setting-item">
               <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.contentProtectionTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.contentProtectionDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleContentProtection"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.bossKeyTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.bossKeyDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleGlobalBossKey"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.opacityTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.opacityDesc)}</div>
+              </div>
+              <div class="rk-opacity-row">
+                <input type="range" id="rkWindowOpacitySlider" class="rk-opacity-slider" min="40" max="100" step="5" value="100">
+                <span class="rk-zoom-value" id="rkWindowOpacityValue">100%</span>
+              </div>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
                 <div class="xenowa-setting-name">${escapeHtml(t.desktop.zoomTitle)}</div>
                 <div class="xenowa-setting-desc">${escapeHtml(t.desktop.zoomDesc)}</div>
               </div>
@@ -6074,16 +7239,28 @@
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutPalette)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutLock)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutBlur)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutZen)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutBossKey)}</div>
                 <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutZoom)}</div>
               </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.storageTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-card-row">
+                <div class="rk-hint">${escapeHtml(t.desktop.storageDesc)}</div>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkRefreshStorageBtn">${escapeHtml(t.desktop.storageRefreshBtn)}</button>
+              </div>
+              <div id="rkStorageStatsList"></div>
             </div>
 
             <div class="xenowa-group-title">${escapeHtml(t.desktop.diagnosticsTitle)}</div>
             <div class="rk-card">
               <div class="rk-hint">${escapeHtml(t.desktop.diagnosticsDesc)}</div>
-              <div style="display:flex; gap:8px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkRunDiagBtn">${escapeHtml(t.desktop.runDiagnosticsBtn)}</button>
                 <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyDiagBtn" disabled>${escapeHtml(t.desktop.copyDiagnosticsBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkSaveDiagFileBtn" disabled>${escapeHtml(t.desktop.saveDiagFileBtn)}</button>
               </div>
               <div id="rkDiagnosticsList" class="rk-diag-list"></div>
             </div>
@@ -6129,6 +7306,13 @@
     window.addEventListener('keydown', onModalEsc);
 
     backdrop.querySelector('#rkCloseModalBtn').onclick = closeModal;
+    const zenHeaderBtn = backdrop.querySelector('#rkHeaderZenBtn');
+    if (zenHeaderBtn) {
+      zenHeaderBtn.onclick = () => {
+        toggleZenMode();
+        closeModal();
+      };
+    }
     backdrop.querySelector('#rkHeaderLockBtn').onclick = () => {
       closeModal();
       lockApp();
@@ -6213,6 +7397,21 @@
     directInput.onkeydown = (e) => {
       if (e.key === 'Enter') directBtn.click();
     };
+    const pasteDirectBtn = backdrop.querySelector('#rkPasteDirectPhoneBtn');
+    if (pasteDirectBtn) {
+      pasteDirectBtn.onclick = async () => {
+        const text = window.electronAPI?.readClipboardText
+          ? await window.electronAPI.readClipboardText().catch(() => '')
+          : (navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '');
+        const m = String(text || '').match(/(\+?\d[\d\s\-()]{6,}\d)/);
+        if (!m) {
+          showToast(t.sections.directChat, t.directChat.noPhoneInClipboard, 'warn');
+          return;
+        }
+        directInput.value = m[1].trim();
+        directInput.focus();
+      };
+    }
 
     // Feature toggles
     bindToggle('#rkToggleBlurContacts', 'blurContacts');
@@ -6275,11 +7474,44 @@
       else lockApp();
     };
 
-    // Backup, Merge & Restore (validated via applyBackupPayload)
+    // Backup, Merge, Restore & Auto-Snapshot Rollback
+    const snapshotsListEl = backdrop.querySelector('#rkSnapshotsList');
+    const renderSnapshots = () => {
+      if (!snapshotsListEl) return;
+      const tS = getI18n();
+      const list = loadConfigSnapshots();
+      if (list.length === 0) {
+        snapshotsListEl.innerHTML = `<div class="rk-hint">${escapeHtml(tS.snapshots.emptyNotice)}</div>`;
+        return;
+      }
+      snapshotsListEl.innerHTML = list.map((s) => `
+        <div class="rk-snapshot-row" data-snap-id="${escapeHtml(s.id)}">
+          <div class="rk-snapshot-meta">
+            <span class="rk-snapshot-reason">${escapeHtml(s.reason)}</span>
+            <span class="rk-hint">${escapeHtml(new Date(s.createdAt).toLocaleString())}</span>
+          </div>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-restore-snap-btn" data-snap-id="${escapeHtml(s.id)}">${escapeHtml(tS.snapshots.restoreBtn)}</button>
+        </div>
+      `).join('');
+      snapshotsListEl.querySelectorAll('.rk-restore-snap-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const snap = loadConfigSnapshots().find((x) => x.id === btn.dataset.snapId);
+          if (!snap || !snap.settings) return;
+          saveConfigSnapshot('pre-rollback');
+          settings = validateSettings(snap.settings, DEFAULT_SETTINGS);
+          saveSettings();
+          showToast(tS.snapshots.title, tS.snapshots.restoreToast, 'online');
+          closeModal();
+          openSettingsModal('featuresTab');
+        };
+      });
+    };
+    renderSnapshots();
+
     backdrop.querySelector('#rkBackupSettingsBtn').onclick = () => {
       const payload = {
         app: 'XenoWA',
-        version: BOOTSTRAP.appVersion || '2.1.0',
+        version: BOOTSTRAP.appVersion || '3.0.0',
         exportedAt: new Date().toISOString(),
         language: currentLang,
         settings
@@ -6298,6 +7530,7 @@
           showToast(t.backup.title, t.backup.restoreError, 'error');
           return;
         }
+        saveConfigSnapshot(mode === 'merge' ? 'pre-merge' : 'pre-restore');
         settings = applyBackupPayload(settings, parsed.settings, mode, DEFAULT_SETTINGS);
         saveSettings();
         if (mode === 'replace' && (parsed.language === 'id' || parsed.language === 'en')) {
@@ -6343,6 +7576,7 @@
         { confirmLabel: tNow.confirm, danger: true }
       );
       if (!confirmed) return;
+      saveConfigSnapshot('pre-reset');
       settings = validateSettings({}, DEFAULT_SETTINGS);
       saveSettings();
       showToast('XenoWA', tNow.desktop.resetAllSettingsToast, 'online');
@@ -6352,6 +7586,7 @@
 
     initAutotextSuite(backdrop);
     initNotesSuite(backdrop);
+    initToolsSuite(backdrop);
     initBlastSuite(backdrop);
     initCheckerSuite(backdrop);
     initAutoReplySuite(backdrop);
@@ -6415,6 +7650,9 @@
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openCommandPalette();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        toggleZenMode();
       }
     });
 

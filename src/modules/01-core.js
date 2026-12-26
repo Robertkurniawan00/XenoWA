@@ -67,6 +67,13 @@
     enableAutoResponder: false,
     autoResponderCooldown: 5,
     autoResponderIgnoreGroups: true,
+    autoReplySchedule: {
+      enabled: false,
+      mode: 'inside', // 'inside' | 'outside'
+      start: '09:00',
+      end: '18:00',
+      days: [1, 2, 3, 4, 5] // 0=Sun..6=Sat
+    },
     autoReplyRules: DEFAULT_AUTO_REPLY_RULES,
 
     // Quick Replies
@@ -715,6 +722,9 @@
       if (cc) base.defaultCountryCode = cc;
     }
 
+    if (typeof input.autoReplySchedule === 'object' && input.autoReplySchedule) {
+      base.autoReplySchedule = sanitizeAutoReplySchedule(input.autoReplySchedule);
+    }
     if (Array.isArray(input.quickReplies)) {
       base.quickReplies = sanitizeQuickReplies(input.quickReplies, defaults.quickReplies);
     }
@@ -829,6 +839,351 @@
     return candidate === legacy;
   }
 
+  function sanitizeAutoReplySchedule(raw) {
+    const def = { enabled: false, mode: 'inside', start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5] };
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return def;
+    const timeOk = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    const days = Array.isArray(raw.days)
+      ? [...new Set(raw.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b)
+      : def.days;
+    return {
+      enabled: Boolean(raw.enabled),
+      mode: raw.mode === 'outside' ? 'outside' : 'inside',
+      start: timeOk(raw.start) ? raw.start : def.start,
+      end: timeOk(raw.end) ? raw.end : def.end,
+      days: days.length > 0 ? days : def.days
+    };
+  }
+
+  /**
+   * Evaluates whether a given Date satisfies an auto-reply business-hours schedule.
+   * Supports overnight ranges (e.g. 22:00 -> 06:00).
+   */
+  function isWithinBusinessHours(schedule, now = new Date()) {
+    const s = sanitizeAutoReplySchedule(schedule);
+    if (!s.enabled) return true;
+
+    const day = now.getDay();
+    const curMin = now.getHours() * 60 + now.getMinutes();
+    const [sh, sm] = s.start.split(':').map(Number);
+    const [eh, em] = s.end.split(':').map(Number);
+    const startMin = sh * 60 + sm;
+    const endMin = eh * 60 + em;
+
+    let inTime = false;
+    if (startMin <= endMin) {
+      inTime = s.days.includes(day) && curMin >= startMin && curMin <= endMin;
+    } else {
+      // Overnight span
+      inTime = (s.days.includes(day) && curMin >= startMin) ||
+               (s.days.includes((day + 6) % 7) && curMin <= endMin);
+    }
+
+    return s.mode === 'outside' ? !inTime : inTime;
+  }
+
+  /**
+   * Set operations on two raw phone number lists: diff (A-B), intersect (A∩B), union (A∪B), onlyB (B-A).
+   */
+  function computePhoneSetOp(listARaw, listBRaw, op = 'diff', defaultCountryCode = '62') {
+    const a = new Set(parseNumbersInput(listARaw, { defaultCountryCode }).numbers);
+    const b = new Set(parseNumbersInput(listBRaw, { defaultCountryCode }).numbers);
+    const result = [];
+
+    if (op === 'intersect') {
+      for (const n of a) if (b.has(n)) result.push(n);
+    } else if (op === 'union') {
+      const u = new Set([...a, ...b]);
+      for (const n of u) result.push(n);
+    } else if (op === 'onlyB') {
+      for (const n of b) if (!a.has(n)) result.push(n);
+    } else {
+      for (const n of a) if (!b.has(n)) result.push(n);
+    }
+
+    return { countA: a.size, countB: b.size, result };
+  }
+
+  /**
+   * Splits a long announcement into numbered chunks without breaking words mid-token when avoidable.
+   */
+  function splitLongMessage(text, maxChars = 800, addPrefix = true) {
+    const cleaned = String(text || '').trim();
+    if (!cleaned) return [];
+    const limit = clampNumber(maxChars, 100, 4000, 800);
+    if (cleaned.length <= limit) return [cleaned];
+
+    const reserve = addPrefix ? 10 : 0;
+    const bodyLimit = Math.max(60, limit - reserve);
+    const paragraphs = cleaned.split(/\n{2,}/);
+    const chunks = [];
+    let current = '';
+
+    const flush = () => {
+      if (current.trim()) {
+        chunks.push(current.trim());
+        current = '';
+      }
+    };
+
+    for (const para of paragraphs) {
+      const candidate = current ? `${current}\n\n${para}` : para;
+      if (candidate.length <= bodyLimit) {
+        current = candidate;
+        continue;
+      }
+      flush();
+      if (para.length <= bodyLimit) {
+        current = para;
+      } else {
+        let remaining = para;
+        while (remaining.length > bodyLimit) {
+          let cut = remaining.lastIndexOf('\n', bodyLimit);
+          if (cut < bodyLimit * 0.4) cut = remaining.lastIndexOf(' ', bodyLimit);
+          if (cut < bodyLimit * 0.4) cut = bodyLimit;
+          chunks.push(remaining.slice(0, cut).trim());
+          remaining = remaining.slice(cut).trim();
+        }
+        current = remaining;
+      }
+    }
+    flush();
+
+    if (!addPrefix || chunks.length <= 1) return chunks;
+    return chunks.map((chunk, i) => `(${i + 1}/${chunks.length}) ${chunk}`);
+  }
+
+  const KNOWN_TEMPLATE_VARS = new Set([
+    'nomor', 'number', 'nama', 'name', 'hari', 'day', 'tanggal', 'date', 'waktu', 'time'
+  ]);
+
+  /**
+   * Counts exact unique combinations produced by spintax `{a|b|c}` groups (capped safely).
+   */
+  function countSpintaxCombinations(text) {
+    const src = String(text || '');
+    const regex = /\{([^{}]+\|[^{}]+)\}/g;
+    let total = 1;
+    let match;
+    while ((match = regex.exec(src)) !== null) {
+      const choices = match[1].split('|').map((s) => s.trim()).filter(Boolean);
+      const uniqueCount = Math.max(1, new Set(choices).size);
+      total = Math.min(1000000, total * uniqueCount);
+    }
+    return total;
+  }
+
+  /**
+   * Generates up to `count` distinct rendered spintax samples.
+   */
+  function generateSpintaxSamples(text, count = 4) {
+    const maxAttempts = count * 8;
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < maxAttempts && out.length < count; i++) {
+      const sample = resolveSpintax(text);
+      if (!seen.has(sample)) {
+        seen.add(sample);
+        out.push(sample);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Detects `{placeholder}` tokens that are neither spintax (`|`) nor recognized variables.
+   */
+  function findUnknownTemplateVars(text) {
+    const src = String(text || '');
+    const unknown = new Set();
+    const regex = /\{([^{}|]+)\}/g;
+    let match;
+    while ((match = regex.exec(src)) !== null) {
+      const key = match[1].trim().toLowerCase();
+      if (!KNOWN_TEMPLATE_VARS.has(key)) {
+        unknown.add(match[0]);
+      }
+    }
+    return Array.from(unknown);
+  }
+
+  /**
+   * Deterministic local broadcast draft linter (zero AI gimmick).
+   * Returns score (0..100 lower is cleaner), level, metrics, and actionable warnings.
+   */
+  function analyzeMessageRisk(text) {
+    const src = String(text || '');
+    const length = src.length;
+    const letters = src.replace(/[^a-zA-Z]/g, '');
+    const upperCount = (letters.match(/[A-Z]/g) || []).length;
+    const capsRatio = letters.length >= 12 ? upperCount / letters.length : 0;
+    const exclCount = (src.match(/[!?]{2,}/g) || []).length;
+    const urlCount = (src.match(/https?:\/\/\S+/gi) || []).length;
+    const openBraces = (src.match(/\{/g) || []).length;
+    const closeBraces = (src.match(/\}/g) || []).length;
+    const spintaxCombos = countSpintaxCombinations(src);
+    const unknownVars = findUnknownTemplateVars(src);
+
+    let score = 0;
+    const warnings = [];
+
+    if (openBraces !== closeBraces) {
+      score += 25;
+      warnings.push('unbalanced_braces');
+    }
+    if (unknownVars.length > 0) {
+      score += 15;
+      warnings.push('unknown_vars');
+    }
+    if (capsRatio > 0.45) {
+      score += 25;
+      warnings.push('high_caps');
+    }
+    if (exclCount >= 2) {
+      score += 15;
+      warnings.push('excessive_punct');
+    }
+    if (urlCount >= 3) {
+      score += 20;
+      warnings.push('many_links');
+    }
+    if (length > 1500) {
+      score += 15;
+      warnings.push('too_long');
+    }
+    if (length > 0 && spintaxCombos === 1) {
+      score += 10;
+      warnings.push('no_spintax');
+    }
+
+    score = Math.min(100, score);
+    const level = score >= 45 ? 'high' : (score >= 20 ? 'medium' : 'low');
+    return {
+      score,
+      level,
+      length,
+      capsRatio: Math.round(capsRatio * 100),
+      urlCount,
+      spintaxCombos,
+      unknownVars,
+      warnings
+    };
+  }
+
+  /**
+   * Real WhatsApp markdown & text transformations (no gimmicks).
+   */
+  function transformText(text, action) {
+    const src = String(text || '');
+    switch (action) {
+      case 'bold': return src ? `*${src.trim()}*` : '';
+      case 'italic': return src ? `_${src.trim()}_` : '';
+      case 'strike': return src ? `~${src.trim()}~` : '';
+      case 'mono': return src ? `\`${src.trim()}\`` : '';
+      case 'codeblock': return src ? `\`\`\`\n${src.trim()}\n\`\`\`` : '';
+      case 'strip':
+        return src
+          .replace(/```([\s\S]*?)```/g, '$1')
+          .replace(/([*_~`])([^\n*_~`]+)\1/g, '$2');
+      case 'upper': return src.toUpperCase();
+      case 'lower': return src.toLowerCase();
+      case 'title':
+        return src.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+      case 'dedup': {
+        const seen = new Set();
+        return src.split(/\r?\n/).filter((line) => {
+          const key = line.trim();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        }).join('\n');
+      }
+      case 'sort':
+        return src.split(/\r?\n/).sort((a, b) => a.localeCompare(b, 'id')).join('\n');
+      case 'trim':
+        return src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join('\n');
+      default:
+        return src;
+    }
+  }
+
+  /**
+   * Strips tracking query params (`utm_*`, `fbclid`, `gclid`, `igsh`, `si`, etc.) from URLs inside text.
+   */
+  function cleanTrackingParamsInText(text) {
+    const dropPrefixes = ['utm_', 'mc_', 'pk_', 'oly_'];
+    const dropExact = new Set(['fbclid', 'gclid', 'dclid', 'msclkid', 'igsh', 'igshid', 'si', 'ref', 'ref_src', 'spm']);
+    return String(text || '').replace(/https?:\/\/[^\s<>()"']+/gi, (rawUrl) => {
+      try {
+        const parsed = new URL(rawUrl);
+        let changed = false;
+        for (const key of Array.from(parsed.searchParams.keys())) {
+          const lower = key.toLowerCase();
+          if (dropExact.has(lower) || dropPrefixes.some((p) => lower.startsWith(p))) {
+            parsed.searchParams.delete(key);
+            changed = true;
+          }
+        }
+        return changed ? parsed.toString() : rawUrl;
+      } catch {
+        return rawUrl;
+      }
+    });
+  }
+
+  /**
+   * Extracts unique URLs, emails, phone numbers, and hashtags from arbitrary chat text.
+   */
+  function extractEntitiesFromText(text, defaultCountryCode = '62') {
+    const src = String(text || '');
+    const urls = [...new Set((src.match(/https?:\/\/[^\s<>()"']+/gi) || []).map((u) => u.replace(/[.,;!?]+$/, '')))];
+    const emails = [...new Set((src.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []))];
+    const hashtags = [...new Set((src.match(/(?:^|\s)(#[a-zA-Z0-9_]{2,40})/g) || []).map((h) => h.trim()))];
+
+    const rawPhones = src.match(/(?:\+?\d[\d\s\-().]{7,}\d)/g) || [];
+    const phoneSet = new Set();
+    for (const p of rawPhones) {
+      const norm = normalizePhone(p, defaultCountryCode);
+      if (norm.length >= 8 && norm.length <= 16) phoneSet.add(norm);
+    }
+
+    return { urls, emails, phones: Array.from(phoneSet), hashtags };
+  }
+
+  /**
+   * Natural sorting helper for extracted contacts list.
+   */
+  function sortContacts(list, mode = 'name_asc') {
+    const arr = Array.isArray(list) ? list.slice() : [];
+    if (mode === 'name_desc') {
+      return arr.sort((a, b) => String(b.name || '').localeCompare(String(a.name || ''), 'id'));
+    }
+    if (mode === 'phone_asc') {
+      return arr.sort((a, b) => String(a.phone || '').localeCompare(String(b.phone || '')));
+    }
+    if (mode === 'role_admin') {
+      return arr.sort((a, b) => {
+        const ra = /admin/i.test(a.role || '') ? 0 : 1;
+        const rb = /admin/i.test(b.role || '') ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'id');
+      });
+    }
+    return arr.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'id'));
+  }
+
+  /**
+   * Generates a clean `https://wa.me/<phone>?text=...` click-to-chat URL.
+   */
+  function buildWaMeLink(rawPhone, text = '', defaultCountryCode = '62') {
+    const phone = normalizePhone(rawPhone, defaultCountryCode);
+    if (!phone || phone.length < 7) return '';
+    const msg = String(text || '').trim();
+    return msg
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/${phone}`;
+  }
+
   const XenoCore = {
     DEFAULT_QUICK_REPLIES,
     DEFAULT_AUTO_REPLY_RULES,
@@ -860,6 +1215,19 @@
     sanitizeContactNotes,
     sanitizeBlastPresets,
     sanitizeReminders,
+    sanitizeAutoReplySchedule,
+    isWithinBusinessHours,
+    computePhoneSetOp,
+    splitLongMessage,
+    countSpintaxCombinations,
+    generateSpintaxSamples,
+    findUnknownTemplateVars,
+    analyzeMessageRisk,
+    transformText,
+    cleanTrackingParamsInText,
+    extractEntitiesFromText,
+    sortContacts,
+    buildWaMeLink,
     getDueReminders,
     pickLargestMediaCandidate,
     sanitizeRecentDirectChats,

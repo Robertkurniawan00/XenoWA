@@ -3,6 +3,8 @@
   // ========================================================
   const STATE_KEY = 'xenowa_settings';
   const LANG_KEY = 'xenowa_language';
+  const SNAPSHOTS_KEY = 'xenowa_snapshots';
+  const MAX_SNAPSHOTS = 5;
 
   const BOOTSTRAP = window.__XENOWA_BOOTSTRAP || {};
   const LOGO_SRC = BOOTSTRAP.logoDataUrl || '';
@@ -112,6 +114,40 @@
     root.classList.toggle('rk-blur-contacts', Boolean(settings.blurContacts));
     root.classList.toggle('rk-blur-messages', Boolean(settings.blurMessages));
     root.classList.toggle('rk-blur-media', Boolean(settings.blurMedia));
+  }
+
+  function toggleZenMode() {
+    const root = document.documentElement;
+    const isZen = root.classList.toggle('xenowa-zen-mode');
+    return isZen;
+  }
+
+  function loadConfigSnapshots() {
+    try {
+      const raw = localStorage.getItem(SNAPSHOTS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, MAX_SNAPSHOTS) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveConfigSnapshot(reason = 'manual') {
+    try {
+      const current = loadConfigSnapshots();
+      const entry = {
+        id: `snap_${Date.now()}`,
+        reason: String(reason || 'manual').slice(0, 40),
+        createdAt: new Date().toISOString(),
+        settings: JSON.parse(JSON.stringify(settings))
+      };
+      const next = [entry, ...current].slice(0, MAX_SNAPSHOTS);
+      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next));
+      return next;
+    } catch {
+      return [];
+    }
   }
 
   function syncThemeWithWhatsApp() {

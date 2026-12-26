@@ -2106,3 +2106,208 @@ button:disabled {
   outline: 2px solid var(--rk-emerald);
   outline-offset: 1px;
 }
+
+/* ========================================================
+   v3.0 Power-User Styles (Zen Mode, Tools, Schedule, Risk, Snapshots)
+   ======================================================== */
+html.xenowa-zen-mode #side,
+html.xenowa-zen-mode #xenowaChatFiltersBar {
+  display: none !important;
+}
+
+.rk-risk-box {
+  background-color: var(--rk-panel-bg);
+  border: 1px solid var(--rk-border-strong);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rk-risk-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rk-risk-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.rk-risk-badge.low {
+  background: var(--rk-emerald-soft);
+  color: var(--rk-emerald);
+}
+
+.rk-risk-badge.medium {
+  background: var(--rk-warn-soft);
+  color: var(--rk-warn);
+}
+
+.rk-risk-badge.high {
+  background: var(--rk-danger-soft);
+  color: var(--rk-danger);
+}
+
+.rk-risk-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: var(--rk-text-secondary);
+  line-height: 1.45;
+}
+
+.rk-sample-item {
+  background: var(--rk-surface-bg);
+  border: 1px solid var(--rk-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--rk-text-primary);
+  white-space: pre-wrap;
+}
+
+.rk-day-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.rk-day-chip {
+  background: var(--rk-panel-bg);
+  color: var(--rk-text-secondary);
+  border: 1px solid var(--rk-border-strong);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.rk-day-chip.active {
+  background: var(--rk-emerald-soft);
+  color: var(--rk-emerald);
+  border-color: var(--rk-emerald);
+}
+
+.rk-snapshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.rk-snapshot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--rk-panel-bg);
+  border: 1px solid var(--rk-border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.rk-snapshot-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rk-snapshot-reason {
+  font-weight: 600;
+  color: var(--rk-text-primary);
+}
+
+.rk-tool-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rk-entity-box {
+  background: var(--rk-panel-bg);
+  border: 1px solid var(--rk-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rk-entity-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rk-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.rk-entity-list {
+  font-family: var(--rk-mono);
+  font-size: 11.5px;
+  color: var(--rk-text-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.rk-storage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rk-border);
+  font-size: 12px;
+}
+
+.rk-storage-row:last-child {
+  border-bottom: none;
+}
+
+.rk-opacity-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rk-opacity-slider {
+  width: 120px;
+  accent-color: var(--rk-emerald);
+  cursor: pointer;
+}
+
+.rk-proxy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.rk-proxy-input {
+  flex: 1;
+  min-width: 180px;
+  font-family: var(--rk-mono);
+  font-size: 11.5px;
+}
+
+.rk-inline-link {
+  color: var(--rk-emerald);
+  font-family: var(--rk-mono);
+  font-size: 12px;
+  word-break: break-all;
+}

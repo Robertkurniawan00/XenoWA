@@ -404,6 +404,50 @@
       previewBox.style.display = 'block';
     };
 
+    const analyzeBtn = backdrop.querySelector('#rkBlastAnalyzeBtn');
+    const riskBox = backdrop.querySelector('#rkBlastRiskBox');
+    if (analyzeBtn && riskBox) {
+      analyzeBtn.onclick = () => {
+        const t = getI18n();
+        const rawMsg = messageArea.value.trim();
+        if (!rawMsg) {
+          riskBox.style.display = 'none';
+          return;
+        }
+        const report = analyzeMessageRisk(rawMsg);
+        const levelLabel = report.level === 'high'
+          ? t.blast.riskHigh
+          : (report.level === 'medium' ? t.blast.riskMedium : t.blast.riskLow);
+        const summary = t.blast.riskSummary
+          .replace('{score}', report.score)
+          .replace('{combos}', report.spintaxCombos)
+          .replace('{len}', report.length)
+          .replace('{caps}', report.capsRatio)
+          .replace('{urls}', report.urlCount);
+        const warningItems = report.warnings.map((code) => {
+          let label = t.blast.riskWarnings[code] || code;
+          if (code === 'unknown_vars') {
+            label = label.replace('{vars}', report.unknownVars.join(', '));
+          }
+          return `<li>${escapeHtml(label)}</li>`;
+        }).join('');
+        const samples = report.spintaxCombos > 1 ? generateSpintaxSamples(rawMsg, 4) : [];
+        const samplesHtml = samples.length > 0
+          ? `<div class="rk-hint" style="margin-top:4px; font-weight:600;">${escapeHtml(t.blast.samplesTitle)}</div>` +
+            samples.map((s) => `<div class="rk-sample-item">${escapeHtml(s)}</div>`).join('')
+          : '';
+        riskBox.innerHTML = `
+          <div class="rk-risk-header">
+            <span class="rk-risk-badge ${escapeHtml(report.level)}">${escapeHtml(levelLabel)}</span>
+            <span class="rk-hint">${escapeHtml(summary)}</span>
+          </div>
+          ${warningItems ? `<ul class="rk-risk-list">${warningItems}</ul>` : ''}
+          ${samplesHtml}
+        `;
+        riskBox.style.display = 'flex';
+      };
+    }
+
     backdrop.querySelector('#rkBlastClearLogBtn').onclick = () => {
       blastJobState.logs = [];
       consoleEl.innerHTML = '';
@@ -863,6 +907,46 @@
       };
     }
 
+    // Business-Hours Schedule controls
+    const schedEnabled = backdrop.querySelector('#rkSchedEnabled');
+    const schedMode = backdrop.querySelector('#rkSchedMode');
+    const schedStart = backdrop.querySelector('#rkSchedStart');
+    const schedEnd = backdrop.querySelector('#rkSchedEnd');
+    const schedDayWrap = backdrop.querySelector('#rkSchedDays');
+
+    const saveSchedulePatch = (patch) => {
+      const merged = { ...(settings.autoReplySchedule || {}), ...patch };
+      settings.autoReplySchedule = sanitizeAutoReplySchedule(merged);
+      saveSettings();
+    };
+
+    if (schedEnabled && schedMode && schedStart && schedEnd && schedDayWrap) {
+      const curSched = sanitizeAutoReplySchedule(settings.autoReplySchedule);
+      schedEnabled.checked = curSched.enabled;
+      schedMode.value = curSched.mode;
+      schedStart.value = curSched.start;
+      schedEnd.value = curSched.end;
+      const dayLabels = getI18n().autoReply.scheduleDays;
+      schedDayWrap.innerHTML = dayLabels.map((lbl, idx) =>
+        `<button type="button" class="rk-day-chip ${curSched.days.includes(idx) ? 'active' : ''}" data-day="${idx}">${escapeHtml(lbl)}</button>`
+      ).join('');
+      schedDayWrap.querySelectorAll('.rk-day-chip').forEach((chip) => {
+        chip.onclick = () => {
+          chip.classList.toggle('active');
+          const activeDays = Array.from(schedDayWrap.querySelectorAll('.rk-day-chip.active')).map((c) => Number(c.dataset.day));
+          if (activeDays.length === 0) {
+            chip.classList.add('active');
+            return;
+          }
+          saveSchedulePatch({ days: activeDays });
+        };
+      });
+      schedEnabled.onchange = (e) => saveSchedulePatch({ enabled: e.target.checked });
+      schedMode.onchange = (e) => saveSchedulePatch({ mode: e.target.value });
+      schedStart.onchange = (e) => saveSchedulePatch({ start: e.target.value });
+      schedEnd.onchange = (e) => saveSchedulePatch({ end: e.target.value });
+    }
+
     function matchLabel(type) {
       const t = getI18n();
       if (type === 'exact') return t.autoReply.matchExact;
@@ -1019,13 +1103,16 @@
     const tableBody = backdrop.querySelector('#rkExportTableBody');
     const countBadge = backdrop.querySelector('#rkExportCountBadge');
     const searchInput = backdrop.querySelector('#rkExportSearch');
+    const sortSelect = backdrop.querySelector('#rkExportSort');
 
     function getFilteredContacts() {
       const q = (activeExportSearch || '').trim().toLowerCase();
-      if (!q) return exportedContactsList;
-      return exportedContactsList.filter(
-        (c) => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q)
-      );
+      const filtered = !q
+        ? exportedContactsList
+        : exportedContactsList.filter(
+            (c) => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q)
+          );
+      return sortContacts(filtered, sortSelect?.value || 'name_asc');
     }
 
     function renderExportTable() {
@@ -1048,6 +1135,9 @@
         activeExportSearch = searchInput.value;
         renderExportTable();
       };
+    }
+    if (sortSelect) {
+      sortSelect.onchange = renderExportTable;
     }
 
     fetchGroupBtn.onclick = async () => {
@@ -1485,6 +1575,193 @@
     renderReminders();
   }
 
+  // ---- TAB: Power-User Local Tools ----
+  function initToolsSuite(backdrop) {
+    // 1. Phone List Set Calculator
+    const listA = backdrop.querySelector('#rkToolSetA');
+    const listB = backdrop.querySelector('#rkToolSetB');
+    const opSel = backdrop.querySelector('#rkToolSetOp');
+    const setOut = backdrop.querySelector('#rkToolSetOut');
+    const setSum = backdrop.querySelector('#rkToolSetSummary');
+    const runSetBtn = backdrop.querySelector('#rkToolSetRunBtn');
+    const copySetBtn = backdrop.querySelector('#rkToolSetCopyBtn');
+    const sendSetBtn = backdrop.querySelector('#rkToolSetToBlastBtn');
+
+    if (runSetBtn && listA && listB && opSel && setOut && setSum) {
+      runSetBtn.onclick = () => {
+        const res = computePhoneSetOp(listA.value, listB.value, opSel.value, settings.defaultCountryCode);
+        setOut.value = res.result.join('\n');
+        setSum.textContent = getI18n().tools.setOpSummary
+          .replace('{a}', res.countA)
+          .replace('{b}', res.countB)
+          .replace('{r}', res.result.length);
+      };
+    }
+    if (copySetBtn && setOut) {
+      copySetBtn.onclick = async () => {
+        if (!setOut.value.trim()) return;
+        await copyToClipboard(setOut.value);
+        showToast(getI18n().tabs.tools, getI18n().tools.copiedToast, 'online');
+      };
+    }
+    if (sendSetBtn && setOut) {
+      sendSetBtn.onclick = () => {
+        if (!setOut.value.trim()) return;
+        const blastTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="blastTab"]');
+        const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
+        if (blastTabBtn && blastNumbers) {
+          blastNumbers.value = setOut.value;
+          blastNumbers.dispatchEvent(new Event('input'));
+          blastTabBtn.click();
+        }
+      };
+    }
+
+    // 2. Text Transformer & URL Tracking Cleaner + Long Message Splitter
+    const fmtInput = backdrop.querySelector('#rkToolFmtInput');
+    const splitMax = backdrop.querySelector('#rkToolSplitMax');
+    const splitOut = backdrop.querySelector('#rkToolSplitOut');
+
+    backdrop.querySelectorAll('[data-fmt-action]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!fmtInput) return;
+        fmtInput.value = transformText(fmtInput.value, btn.dataset.fmtAction);
+      };
+    });
+
+    const cleanLinksBtn = backdrop.querySelector('#rkToolCleanLinksBtn');
+    if (cleanLinksBtn && fmtInput) {
+      cleanLinksBtn.onclick = () => {
+        fmtInput.value = cleanTrackingParamsInText(fmtInput.value);
+      };
+    }
+
+    const splitBtn = backdrop.querySelector('#rkToolSplitBtn');
+    if (splitBtn && fmtInput && splitOut) {
+      splitBtn.onclick = () => {
+        const parts = splitLongMessage(fmtInput.value, splitMax?.value || 800, true);
+        splitOut.innerHTML = parts.map((chunk) => `
+          <div class="rk-sample-item">${escapeHtml(chunk)}</div>
+        `).join('');
+        splitOut.style.display = parts.length > 0 ? 'flex' : 'none';
+      };
+    }
+
+    const insertComposerBtn = backdrop.querySelector('#rkToolInsertComposerBtn');
+    if (insertComposerBtn && fmtInput) {
+      insertComposerBtn.onclick = () => {
+        const t = getI18n();
+        const text = fmtInput.value;
+        if (!text.trim()) return;
+        const composer = document.querySelector('#main footer div[contenteditable="true"]') ||
+                         document.querySelector('#main footer div[role="textbox"]');
+        if (!composer) {
+          showToast(t.tabs.tools, t.tools.noComposerToast, 'warn');
+          return;
+        }
+        composer.focus();
+        document.execCommand('insertText', false, text);
+        showToast(t.tabs.tools, t.tools.insertedToast, 'online');
+        backdrop.remove();
+      };
+    }
+
+    // 3. Active Chat Entity Extractor & DOM Stats
+    const scanChatBtn = backdrop.querySelector('#rkToolScanChatBtn');
+    const statsGrid = backdrop.querySelector('#rkToolChatStats');
+    const entityWrap = backdrop.querySelector('#rkToolEntitiesWrap');
+    const sendExtractedBtn = backdrop.querySelector('#rkToolExtractedToCheckerBtn');
+    let extractedPhonesCache = [];
+
+    if (scanChatBtn && statsGrid && entityWrap) {
+      scanChatBtn.onclick = () => {
+        const t = getI18n();
+        const mainEl = document.querySelector('#main');
+        if (!mainEl) {
+          showToast(t.tabs.tools, t.tools.noComposerToast, 'warn');
+          return;
+        }
+        const msgContainers = mainEl.querySelectorAll('div[data-testid="msg-container"], .message-in, .message-out');
+        let inCount = 0;
+        let outCount = 0;
+        let mediaCount = 0;
+        const texts = [];
+        msgContainers.forEach((node) => {
+          if (node.classList?.contains('message-in')) inCount++;
+          else if (node.classList?.contains('message-out')) outCount++;
+          if (node.querySelector('img[src], video[src], audio')) mediaCount++;
+          const txt = (node.innerText || '').trim();
+          if (txt) texts.push(txt);
+        });
+        const joined = texts.join('\n');
+        const wordCount = joined.trim() ? joined.trim().split(/\s+/).length : 0;
+        const entities = extractEntitiesFromText(joined, settings.defaultCountryCode);
+        extractedPhonesCache = entities.phones;
+
+        statsGrid.innerHTML = `
+          <div class="rk-stat-card"><div class="rk-stat-value">${msgContainers.length}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsMessages)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${inCount} / ${outCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsInOut)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${wordCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsWords)}</div></div>
+          <div class="rk-stat-card"><div class="rk-stat-value">${mediaCount}</div><div class="rk-stat-label">${escapeHtml(t.tools.statsMedia)}</div></div>
+        `;
+        statsGrid.style.display = 'grid';
+
+        const makeBox = (label, items) => items.length > 0
+          ? `<div class="rk-entity-box"><div class="rk-entity-title">${escapeHtml(label)} (${items.length})</div><div class="rk-entity-list">${escapeHtml(items.join('\n'))}</div></div>`
+          : '';
+        entityWrap.innerHTML = [
+          makeBox(t.tools.urlsLabel, entities.urls),
+          makeBox(t.tools.phonesLabel, entities.phones),
+          makeBox(t.tools.emailsLabel, entities.emails),
+          makeBox(t.tools.hashtagsLabel, entities.hashtags)
+        ].join('');
+        entityWrap.style.display = 'flex';
+        if (sendExtractedBtn) {
+          sendExtractedBtn.style.display = extractedPhonesCache.length > 0 ? 'inline-flex' : 'none';
+        }
+      };
+    }
+    if (sendExtractedBtn) {
+      sendExtractedBtn.onclick = () => {
+        if (extractedPhonesCache.length === 0) return;
+        const checkerTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="checkerTab"]');
+        const checkerInput = backdrop.querySelector('#rkCheckerInputNumbers');
+        if (checkerTabBtn && checkerInput) {
+          checkerInput.value = extractedPhonesCache.join('\n');
+          checkerInput.dispatchEvent(new Event('input'));
+          checkerTabBtn.click();
+        }
+      };
+    }
+
+    // 4. wa.me Click-to-Chat Link Builder
+    const waPhone = backdrop.querySelector('#rkToolWaMePhone');
+    const waText = backdrop.querySelector('#rkToolWaMeText');
+    const waGenBtn = backdrop.querySelector('#rkToolWaMeGenBtn');
+    const waOut = backdrop.querySelector('#rkToolWaMeOut');
+    const waCopyBtn = backdrop.querySelector('#rkToolWaMeCopyBtn');
+
+    if (waGenBtn && waPhone && waOut) {
+      waGenBtn.onclick = () => {
+        const link = buildWaMeLink(waPhone.value, waText?.value || '', settings.defaultCountryCode);
+        if (!link) {
+          showToast(getI18n().tabs.tools, getI18n().directChat.invalidNotice, 'warn');
+          return;
+        }
+        waOut.textContent = link;
+        waOut.style.display = 'block';
+        if (waCopyBtn) waCopyBtn.style.display = 'inline-flex';
+      };
+    }
+    if (waCopyBtn && waOut) {
+      waCopyBtn.onclick = async () => {
+        if (!waOut.textContent) return;
+        await copyToClipboard(waOut.textContent);
+        showToast(getI18n().tabs.tools, getI18n().tools.copiedToast, 'online');
+      };
+    }
+  }
+
   // ---- TAB 8: Desktop, Profiles & Diagnostics ----
   async function initDesktopSuite(backdrop) {
     const infoGrid = backdrop.querySelector('#rkDesktopInfoGrid');
@@ -1494,6 +1771,10 @@
     const alwaysOnTopToggle = backdrop.querySelector('#rkToggleAlwaysOnTop');
     const launchAtLoginToggle = backdrop.querySelector('#rkToggleLaunchAtLogin');
     const hwAccelToggle = backdrop.querySelector('#rkToggleHwAccel');
+    const contentProtToggle = backdrop.querySelector('#rkToggleContentProtection');
+    const bossKeyToggle = backdrop.querySelector('#rkToggleGlobalBossKey');
+    const opacitySlider = backdrop.querySelector('#rkWindowOpacitySlider');
+    const opacityValueEl = backdrop.querySelector('#rkWindowOpacityValue');
     const spellSelect = backdrop.querySelector('#rkSelectSpellLang');
     const zoomValueEl = backdrop.querySelector('#rkZoomValue');
     const openDataBtn = backdrop.querySelector('#rkOpenUserDataBtn');
@@ -1501,6 +1782,9 @@
     const addProfileBtn = backdrop.querySelector('#rkAddProfileBtn');
     const diagListEl = backdrop.querySelector('#rkDiagnosticsList');
     const copyDiagBtn = backdrop.querySelector('#rkCopyDiagBtn');
+    const saveDiagFileBtn = backdrop.querySelector('#rkSaveDiagFileBtn');
+    const storageListEl = backdrop.querySelector('#rkStorageStatsList');
+    const storageRefreshBtn = backdrop.querySelector('#rkRefreshStorageBtn');
 
     let lastDiagReport = '';
 
@@ -1516,7 +1800,7 @@
     }
 
     const t = getI18n();
-    const version = info?.version || BOOTSTRAP.appVersion || '2.1.0';
+    const version = info?.version || BOOTSTRAP.appVersion || '3.0.0';
     const electronVer = info?.electron || BOOTSTRAP.electronVersion || '-';
     const chromeVer = info?.chrome || BOOTSTRAP.chromeVersion || '-';
     const nodeVer = info?.node || BOOTSTRAP.nodeVersion || '-';
@@ -1567,6 +1851,13 @@
       if (alwaysOnTopToggle) alwaysOnTopToggle.checked = Boolean(prefs.alwaysOnTop);
       if (launchAtLoginToggle) launchAtLoginToggle.checked = Boolean(prefs.launchAtLogin);
       if (hwAccelToggle) hwAccelToggle.checked = prefs.hardwareAcceleration !== false;
+      if (contentProtToggle) contentProtToggle.checked = Boolean(prefs.contentProtection);
+      if (bossKeyToggle) bossKeyToggle.checked = Boolean(prefs.globalBossKeyEnabled);
+      if (opacitySlider) {
+        const opVal = typeof prefs.windowOpacity === 'number' ? prefs.windowOpacity : 1.0;
+        opacitySlider.value = String(Math.round(opVal * 100));
+        if (opacityValueEl) opacityValueEl.textContent = `${Math.round(opVal * 100)}%`;
+      }
       if (spellSelect && Array.isArray(prefs.spellcheckLanguages)) {
         const joined = prefs.spellcheckLanguages.join(',');
         if (['id,en-US', 'id', 'en-US'].includes(joined)) {
@@ -1580,6 +1871,21 @@
     bindPrefToggle(alwaysOnTopToggle, 'alwaysOnTop');
     bindPrefToggle(launchAtLoginToggle, 'launchAtLogin');
     bindPrefToggle(hwAccelToggle, 'hardwareAcceleration');
+    bindPrefToggle(contentProtToggle, 'contentProtection');
+    bindPrefToggle(bossKeyToggle, 'globalBossKeyEnabled');
+
+    if (opacitySlider) {
+      opacitySlider.oninput = () => {
+        if (opacityValueEl) opacityValueEl.textContent = `${opacitySlider.value}%`;
+      };
+      opacitySlider.onchange = async () => {
+        if (window.electronAPI?.saveDesktopPrefs) {
+          const op = Math.max(0.4, Math.min(1.0, Number(opacitySlider.value) / 100));
+          await window.electronAPI.saveDesktopPrefs({ windowOpacity: op });
+          showToast(getI18n().tabs.desktop, getI18n().desktop.restartNotice, 'online');
+        }
+      };
+    }
 
     if (spellSelect) {
       spellSelect.onchange = async () => {
@@ -1612,10 +1918,16 @@
           </label>
           <button type="button" class="rk-btn-secondary rk-btn-sm rk-save-profile-name">${escapeHtml(tNow.desktop.saveBtn)}</button>
           <button type="button" class="rk-btn-primary rk-btn-sm rk-open-profile-btn">${escapeHtml(tNow.desktop.openBtn)}</button>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-mute-profile-btn" data-muted="${p.muted ? '1' : '0'}">${escapeHtml(p.muted ? tNow.desktop.unmuteBtn : tNow.desktop.muteBtn)}</button>
           <button type="button" class="rk-btn-secondary rk-btn-sm rk-reset-session-btn">${escapeHtml(tNow.desktop.resetSessionBtn)}</button>
           ${String(p.id) !== '1'
             ? `<button type="button" class="rk-btn-danger rk-btn-sm rk-remove-profile-btn">${escapeHtml(tNow.desktop.removeBtn)}</button>`
             : ''}
+          <div class="rk-proxy-row">
+            <span class="rk-hint" style="min-width:38px;">${escapeHtml(tNow.desktop.proxyLabel)}:</span>
+            <input type="text" class="rk-text-input rk-proxy-input" value="${escapeHtml(p.proxy || '')}" placeholder="${escapeHtml(tNow.desktop.proxyPlaceholder)}">
+            <button type="button" class="rk-btn-secondary rk-btn-sm rk-save-proxy-btn">${escapeHtml(tNow.desktop.proxySaveBtn)}</button>
+          </div>
         </div>
       `).join('');
 
@@ -1623,6 +1935,38 @@
         const pId = row.dataset.profileId;
         const nameInput = row.querySelector('.rk-profile-name-input');
         const startupChk = row.querySelector('.rk-profile-startup-chk');
+        const proxyInput = row.querySelector('.rk-proxy-input');
+        const saveProxyBtn = row.querySelector('.rk-save-proxy-btn');
+        const muteBtn = row.querySelector('.rk-mute-profile-btn');
+
+        if (muteBtn) {
+          muteBtn.onclick = async () => {
+            if (!window.electronAPI?.toggleProfileMute) return;
+            const nextMuted = muteBtn.dataset.muted !== '1';
+            const res = await window.electronAPI.toggleProfileMute(pId, nextMuted);
+            if (res?.success) {
+              if (res.profiles) currentProfiles = res.profiles;
+              muteBtn.dataset.muted = res.muted ? '1' : '0';
+              const tM = getI18n();
+              muteBtn.textContent = res.muted ? tM.desktop.unmuteBtn : tM.desktop.muteBtn;
+            }
+          };
+        }
+
+        if (saveProxyBtn && proxyInput) {
+          saveProxyBtn.onclick = async () => {
+            if (!window.electronAPI?.setProfileProxy) return;
+            const res = await window.electronAPI.setProfileProxy(pId, proxyInput.value);
+            const tP = getI18n();
+            if (res?.success) {
+              if (res.profiles) currentProfiles = res.profiles;
+              proxyInput.value = res.proxy === 'direct' ? '' : (res.proxy || '');
+              showToast(tP.tabs.desktop, tP.desktop.proxySavedToast, 'online');
+            } else {
+              showToast(tP.tabs.desktop, tP.desktop.proxyInvalidErr, 'error');
+            }
+          };
+        }
 
         if (startupChk) {
           startupChk.onchange = async () => {
@@ -1728,6 +2072,7 @@
         ...checks.map((c) => `- ${c.key}: ${c.found ? 'OK' : 'NOT_VISIBLE'}${c.count !== undefined ? ` (${c.count})` : ''}`)
       ].join('\n');
       copyDiagBtn.disabled = false;
+      if (saveDiagFileBtn) saveDiagFileBtn.disabled = false;
     };
 
     copyDiagBtn.onclick = async () => {
@@ -1735,4 +2080,44 @@
       await copyToClipboard(lastDiagReport);
       showToast(getI18n().tabs.desktop, getI18n().desktop.diagCopied, 'online');
     };
+
+    if (saveDiagFileBtn) {
+      saveDiagFileBtn.onclick = async () => {
+        if (!lastDiagReport) return;
+        const tD = getI18n();
+        if (window.electronAPI?.saveDiagnosticFile) {
+          const res = await window.electronAPI.saveDiagnosticFile(lastDiagReport);
+          if (res?.success) {
+            showToast(tD.tabs.desktop, tD.desktop.diagSavedToast, 'online');
+          }
+        } else {
+          downloadFile(lastDiagReport, `xenowa-diagnostics-${Date.now()}.txt`, 'text/plain;charset=utf-8;');
+          showToast(tD.tabs.desktop, tD.desktop.diagSavedToast, 'online');
+        }
+      };
+    }
+
+    const loadStorageStats = async () => {
+      if (!storageListEl || !window.electronAPI?.getStorageStats) return;
+      try {
+        const res = await window.electronAPI.getStorageStats();
+        const stats = Array.isArray(res?.stats) ? res.stats : [];
+        if (stats.length === 0) {
+          storageListEl.innerHTML = '';
+          return;
+        }
+        storageListEl.innerHTML = stats.map((s) => `
+          <div class="rk-storage-row">
+            <span>#${escapeHtml(s.id)} ${escapeHtml(s.name)}</span>
+            <span style="font-family:var(--rk-mono); color:var(--rk-emerald);">${escapeHtml(s.formatted)}</span>
+          </div>
+        `).join('');
+      } catch {
+        // Ignore bridge errors
+      }
+    };
+    if (storageRefreshBtn) {
+      storageRefreshBtn.onclick = loadStorageStats;
+    }
+    loadStorageStats();
   }

@@ -11,7 +11,9 @@ const {
   screen,
   Notification,
   dialog,
-  nativeImage
+  nativeImage,
+  globalShortcut,
+  clipboard
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -29,6 +31,9 @@ const {
 } = require('./lib/security');
 const { WindowStateStore } = require('./lib/window-state');
 const { ConfigStore } = require('./lib/config-store');
+const { getDirSizeBytes, formatBytes, sanitizeOpacity, stripTrackingParams } = require('./lib/system-tools');
+
+const BOSS_KEY_ACCELERATOR = 'CommandOrControl+Alt+W';
 
 // Prevent multiple colliding instances
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -173,6 +178,62 @@ function applyAlwaysOnTop(enabled) {
     if (win && !win.isDestroyed()) {
       win.setAlwaysOnTop(Boolean(enabled));
     }
+  }
+}
+
+function applyContentProtection(enabled) {
+  for (const [, win] of profileWindows.entries()) {
+    if (win && !win.isDestroyed() && typeof win.setContentProtection === 'function') {
+      win.setContentProtection(Boolean(enabled));
+    }
+  }
+}
+
+function applyWindowOpacity(opacity) {
+  const clamped = sanitizeOpacity(opacity, 1.0);
+  for (const [, win] of profileWindows.entries()) {
+    if (win && !win.isDestroyed() && typeof win.setOpacity === 'function') {
+      win.setOpacity(clamped);
+    }
+  }
+}
+
+async function applyProfileProxy(profileId, proxyRule) {
+  const profile = configStore.getProfile(profileId);
+  const ses = session.fromPartition(profile.partition);
+  try {
+    if (proxyRule) {
+      await ses.setProxy({ proxyRules: proxyRule });
+    } else {
+      await ses.setProxy({ mode: 'direct' });
+    }
+  } catch (err) {
+    console.warn(`[XenoWA] Proxy warning for profile ${profileId}:`, err.message);
+  }
+}
+
+function toggleAllWindowsVisibility() {
+  const windows = Array.from(profileWindows.values()).filter((w) => w && !w.isDestroyed());
+  if (windows.length === 0) {
+    createWindow('1').catch(() => {});
+    return;
+  }
+  const anyVisible = windows.some((w) => w.isVisible() && !w.isMinimized());
+  if (anyVisible) {
+    windows.forEach((w) => w.hide());
+  } else {
+    windows.forEach((w) => focusWindow(w));
+  }
+}
+
+function syncGlobalBossKey(enabled) {
+  try {
+    globalShortcut.unregister(BOSS_KEY_ACCELERATOR);
+    if (enabled) {
+      globalShortcut.register(BOSS_KEY_ACCELERATOR, toggleAllWindowsVisibility);
+    }
+  } catch (err) {
+    console.warn('[XenoWA] Boss key warning:', err.message);
   }
 }
 
@@ -538,18 +599,22 @@ function attachContextMenu(win) {
         },
         {
           label: 'Salin Alamat Tautan',
-          click: () => {
-            const { clipboard } = require('electron');
-            clipboard.writeText(params.linkURL);
-          }
+          click: () => clipboard.writeText(params.linkURL)
+        },
+        {
+          label: 'Salin Tautan Bersih (Tanpa Pelacak)',
+          click: () => clipboard.writeText(stripTrackingParams(params.linkURL))
         }
       );
     }
 
-    if (params.mediaType === 'image' && isSafeDownloadUrl(params.srcURL)) {
+    if ((params.mediaType === 'image' || params.mediaType === 'video' || params.mediaType === 'audio') && isSafeDownloadUrl(params.srcURL)) {
       if (menuItems.length > 0) menuItems.push({ type: 'separator' });
+      const mediaLabel = params.mediaType === 'video'
+        ? 'Simpan Video'
+        : (params.mediaType === 'audio' ? 'Simpan Audio' : 'Simpan Gambar');
       menuItems.push({
-        label: 'Simpan Gambar',
+        label: mediaLabel,
         click: () => win.webContents.downloadURL(params.srcURL)
       });
     }
@@ -667,6 +732,16 @@ async function createWindow(profileId = '1') {
   });
 
   profileWindows.set(profile.id, win);
+  if (prefs.contentProtection && typeof win.setContentProtection === 'function') {
+    win.setContentProtection(true);
+  }
+  if (typeof win.setOpacity === 'function' && prefs.windowOpacity < 1) {
+    win.setOpacity(sanitizeOpacity(prefs.windowOpacity, 1.0));
+  }
+  win.webContents.setAudioMuted(configStore.isProfileMuted(profile.id));
+  if (profile.proxy) {
+    applyProfileProxy(profile.id, profile.proxy);
+  }
   attachContextMenu(win);
   attachZoomShortcuts(win, profile.id);
 
@@ -791,6 +866,11 @@ if (gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // Ignore cleanup errors
+    }
     if (windowStateStore) windowStateStore.flush();
     if (configStore) configStore.save();
   });
@@ -806,6 +886,7 @@ if (gotSingleInstanceLock) {
     }
 
     initTray();
+    syncGlobalBossKey(configStore.getPrefs().globalBossKeyEnabled);
 
     const startupProfiles = configStore.getPrefs().openProfilesOnStart;
     for (const id of startupProfiles) {
@@ -929,12 +1010,73 @@ if (gotSingleInstanceLock) {
     if (!isIpcAuthorized(event)) return { success: false, error: 'UNAUTHORIZED' };
     const updated = configStore.updatePrefs(partial);
     applyAlwaysOnTop(updated.alwaysOnTop);
+    applyContentProtection(updated.contentProtection);
+    applyWindowOpacity(updated.windowOpacity);
     applySpellcheckToAllSessions(updated.spellcheckLanguages);
+    syncGlobalBossKey(updated.globalBossKeyEnabled);
     if (partial && typeof partial.launchAtLogin === 'boolean') {
       applyLoginItemSetting(updated.launchAtLogin);
     }
     updateTrayMenu(true);
     return { success: true, prefs: updated };
+  });
+
+  ipcMain.handle('app:set-profile-proxy', async (event, { profileId, proxy }) => {
+    if (!isIpcAuthorized(event)) return { success: false, error: 'UNAUTHORIZED' };
+    const res = configStore.setProfileProxy(profileId, proxy);
+    if (res.success) {
+      await applyProfileProxy(sanitizeProfileId(profileId), res.proxy);
+      broadcastProfilesUpdated();
+    }
+    return res;
+  });
+
+  ipcMain.handle('app:toggle-profile-mute', async (event, { profileId, muted }) => {
+    if (!isIpcAuthorized(event)) return { success: false, error: 'UNAUTHORIZED' };
+    const safeId = sanitizeProfileId(profileId);
+    const next = configStore.setProfileMuted(safeId, Boolean(muted));
+    const win = profileWindows.get(safeId);
+    if (win && !win.isDestroyed()) {
+      win.webContents.setAudioMuted(next);
+    }
+    broadcastProfilesUpdated();
+    return { success: true, muted: next, profiles: configStore.getProfiles() };
+  });
+
+  ipcMain.handle('app:get-storage-stats', async (event) => {
+    if (!isIpcAuthorized(event)) return [];
+    const partitionsDir = path.join(app.getPath('userData'), 'Partitions');
+    return configStore.getProfiles().map((p) => {
+      const folderName = p.partition.replace(/^persist:/, '');
+      const dir = path.join(partitionsDir, folderName);
+      const stats = getDirSizeBytes(dir);
+      return {
+        id: p.id,
+        name: p.name,
+        bytes: stats.bytes,
+        formatted: formatBytes(stats.bytes),
+        files: stats.files,
+        truncated: stats.truncated
+      };
+    });
+  });
+
+  ipcMain.handle('app:save-diagnostic-file', async (event, content) => {
+    if (!isIpcAuthorized(event)) return { success: false };
+    const senderWin = BrowserWindow.fromWebContents(event.sender);
+    const result = await dialog.showSaveDialog(senderWin || undefined, {
+      title: 'Simpan Laporan Diagnostik XenoWA',
+      defaultPath: `xenowa-diagnostics-${new Date().toISOString().split('T')[0]}.txt`,
+      filters: [{ name: 'Text Files', extensions: ['txt', 'log'] }]
+    });
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+    fs.writeFileSync(result.filePath, String(content || '').slice(0, 200000), 'utf8');
+    return { success: true, filePath: result.filePath };
+  });
+
+  ipcMain.handle('app:read-clipboard-text', async (event) => {
+    if (!isIpcAuthorized(event)) return '';
+    return clipboard.readText() || '';
   });
 
   ipcMain.handle('app:clear-cache', async (event) => {

@@ -34,6 +34,19 @@ const {
   validateSettings,
   createPinRecord,
   verifyPinInput,
+  sanitizeAutoReplySchedule,
+  isWithinBusinessHours,
+  computePhoneSetOp,
+  splitLongMessage,
+  countSpintaxCombinations,
+  generateSpintaxSamples,
+  findUnknownTemplateVars,
+  analyzeMessageRisk,
+  transformText,
+  cleanTrackingParamsInText,
+  extractEntitiesFromText,
+  sortContacts,
+  buildWaMeLink,
   DEFAULT_SETTINGS
 } = require('../src/modules/01-core');
 
@@ -297,4 +310,109 @@ test('buildQuickReminderLocalValue and filterCommandItems work cleanly', () => {
   assert.equal(filterCommandItems(items, '').length, 2);
   assert.equal(filterCommandItems(items, 'massal').length, 1);
   assert.equal(filterCommandItems(items, 'pin')[0].label, 'Lock Screen');
+});
+
+test('auto-reply business-hours schedule handles normal and overnight spans', () => {
+  const disabled = sanitizeAutoReplySchedule({ enabled: false });
+  assert.equal(isWithinBusinessHours(disabled, new Date('2026-12-27T02:00:00')), true);
+
+  const daySched = sanitizeAutoReplySchedule({
+    enabled: true,
+    mode: 'inside',
+    start: '09:00',
+    end: '17:00',
+    days: [1, 2, 3, 4, 5]
+  });
+  // 2026-12-28 is Monday
+  assert.equal(isWithinBusinessHours(daySched, new Date('2026-12-28T10:30:00')), true);
+  assert.equal(isWithinBusinessHours(daySched, new Date('2026-12-28T20:00:00')), false);
+  // 2026-12-27 is Sunday
+  assert.equal(isWithinBusinessHours(daySched, new Date('2026-12-27T11:00:00')), false);
+
+  const afterHours = { ...daySched, mode: 'outside' };
+  assert.equal(isWithinBusinessHours(afterHours, new Date('2026-12-28T20:00:00')), true);
+  assert.equal(isWithinBusinessHours(afterHours, new Date('2026-12-28T10:30:00')), false);
+
+  const overnight = sanitizeAutoReplySchedule({
+    enabled: true,
+    mode: 'inside',
+    start: '22:00',
+    end: '06:00',
+    days: [1] // Monday night into Tuesday morning
+  });
+  assert.equal(isWithinBusinessHours(overnight, new Date('2026-12-28T23:30:00')), true);
+  assert.equal(isWithinBusinessHours(overnight, new Date('2026-12-29T04:00:00')), true);
+  assert.equal(isWithinBusinessHours(overnight, new Date('2026-12-29T12:00:00')), false);
+});
+
+test('computePhoneSetOp computes diff, intersect, union, and onlyB accurately', () => {
+  const a = '08123456789\n628111111111\n628222222222';
+  const b = '628123456789\n628333333333';
+  assert.deepEqual(computePhoneSetOp(a, b, 'diff', '62').result, ['628111111111', '628222222222']);
+  assert.deepEqual(computePhoneSetOp(a, b, 'intersect', '62').result, ['628123456789']);
+  assert.equal(computePhoneSetOp(a, b, 'union', '62').result.length, 4);
+  assert.deepEqual(computePhoneSetOp(a, b, 'onlyB', '62').result, ['628333333333']);
+});
+
+test('splitLongMessage splits cleanly with prefixes without losing text', () => {
+  const para = 'Halo dunia ini adalah pesan panjang yang perlu dipecah menjadi beberapa bagian.';
+  const text = `${para}\n\n${para}\n\n${para}`;
+  const parts = splitLongMessage(text, 120, true);
+  assert.ok(parts.length >= 2);
+  assert.match(parts[0], /^\(1\/\d+\) /);
+  assert.deepEqual(splitLongMessage('pendek', 200, true), ['pendek']);
+  assert.deepEqual(splitLongMessage('   ', 200, true), []);
+});
+
+test('spintax analyzer, unknown vars, and deterministic risk scoring work accurately', () => {
+  assert.equal(countSpintaxCombinations('{Halo|Hai} {Bapak|Ibu|Kak}'), 6);
+  const samples = generateSpintaxSamples('{Halo|Hai} {A|B}', 4);
+  assert.ok(samples.length >= 2 && samples.length <= 4);
+  assert.deepEqual(findUnknownTemplateVars('Halo {nama}, order {kode_unik} siap!'), ['{kode_unik}']);
+
+  const clean = analyzeMessageRisk('{Halo|Hai} {nama}, berikut jadwal kami hari {hari}.');
+  assert.equal(clean.level, 'low');
+  assert.equal(clean.spintaxCombos, 2);
+
+  const risky = analyzeMessageRisk('PROMO HEBOH GILA BESAR BESARAN!!!! BELI SEKARANG JUGA JANGAN SAMPAI KETINGGALAN!!!! {unclosed {foo} https://a.com https://b.com https://c.com');
+  assert.equal(risky.level, 'high');
+  assert.ok(risky.warnings.includes('unbalanced_braces'));
+  assert.ok(risky.warnings.includes('unknown_vars'));
+  assert.ok(risky.warnings.includes('high_caps'));
+  assert.ok(risky.warnings.includes('many_links'));
+});
+
+test('transformText, cleanTrackingParamsInText, extractEntitiesFromText, sortContacts, and buildWaMeLink work cleanly', () => {
+  assert.equal(transformText('Halo', 'bold'), '*Halo*');
+  assert.equal(transformText('Halo', 'italic'), '_Halo_');
+  assert.equal(transformText('Halo', 'strike'), '~Halo~');
+  assert.equal(transformText('code', 'mono'), '`code`');
+  assert.equal(transformText('*Halo* _dunia_', 'strip'), 'Halo dunia');
+  assert.equal(transformText('a\nb\na', 'dedup'), 'a\nb');
+  assert.equal(transformText('c\na\nb', 'sort'), 'a\nb\nc');
+  assert.equal(transformText('  hi \n\n there  ', 'trim'), 'hi\nthere');
+  assert.equal(transformText('hello world', 'title'), 'Hello World');
+
+  const dirty = 'Cek https://example.com/item?id=10&utm_source=wa&fbclid=xyz&gclid=999 sekarang!';
+  assert.equal(cleanTrackingParamsInText(dirty), 'Cek https://example.com/item?id=10 sekarang!');
+
+  const entities = extractEntitiesFromText('Link https://xenowa.dev, email cs@xenowa.dev, telp 0812-3456-7890 #promo #diskon', '62');
+  assert.deepEqual(entities.urls, ['https://xenowa.dev']);
+  assert.deepEqual(entities.emails, ['cs@xenowa.dev']);
+  assert.deepEqual(entities.phones, ['6281234567890']);
+  assert.deepEqual(entities.hashtags, ['#promo', '#diskon']);
+
+  const sorted = sortContacts([
+    { name: 'Zara', phone: '6282', role: 'Member' },
+    { name: 'Budi', phone: '6281', role: 'Admin' },
+    { name: 'Andi', phone: '6283', role: 'Member' }
+  ], 'role_admin');
+  assert.equal(sorted[0].name, 'Budi');
+  assert.equal(sortContacts(sorted, 'name_asc')[0].name, 'Andi');
+  assert.equal(sortContacts(sorted, 'name_desc')[0].name, 'Zara');
+  assert.equal(sortContacts(sorted, 'phone_asc')[0].phone, '6281');
+
+  assert.equal(buildWaMeLink('0812-3456-789', 'Halo gan', '62'), 'https://wa.me/628123456789?text=Halo%20gan');
+  assert.equal(buildWaMeLink('0812-3456-789', '', '62'), 'https://wa.me/628123456789');
+  assert.equal(buildWaMeLink('123'), '');
 });

@@ -716,6 +716,7 @@
 
       if (!settings.enableAutoResponder) return;
       if (isBlastRunning || isCheckerRunning) return;
+      if (settings.autoReplySchedule && !isWithinBusinessHours(settings.autoReplySchedule, new Date())) return;
       if (Date.now() < chatSwitchGraceUntil) {
         markExistingMessagesSeen();
         return;
