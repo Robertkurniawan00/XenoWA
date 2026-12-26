@@ -1,21 +1,15 @@
 /**
- * XenoWA - Professional WhatsApp Web Client Suite
- * Publisher: RK
- * Clean, Native WhatsApp Web UI/UX (Bilingual: ID & EN via clean toggle)
- * Strictly zero gimmicks, zero emojis, zero dual-language slashes.
+ * XenoWA 2.0 - Bundled WhatsApp Web Enhancer
+ * GENERATED FILE - DO NOT EDIT DIRECTLY.
+ * Edit files in src/modules/ and run `npm run build`.
  */
-
 (function () {
   'use strict';
 
+  // --- Module: 01-core.js ---
   // ========================================================
-  // State & Settings Management
+  // Core Pure Utilities (Testable in Node & Browser)
   // ========================================================
-  const STATE_KEY = 'xenowa_settings';
-  const LANG_KEY = 'xenowa_language';
-
-  let currentLang = localStorage.getItem(LANG_KEY) || 'id';
-
   const DEFAULT_QUICK_REPLIES = [
     { id: '1', trigger: '/rek', text: 'Silakan transfer pembayaran ke Rekening BCA: 123-456-7890 a.n. RK' },
     { id: '2', trigger: '/alamat', text: 'Alamat workshop: Jl. Raya Utama No. 88, Jakarta Selatan 12345' },
@@ -54,20 +48,22 @@
     blurMessages: false,
     blurMedia: false,
     pinLockEnabled: false,
-    pinCode: '7777',
+    pinCode: '7777',       // Legacy fallback only; migrated to pinHash + pinSalt
+    pinHash: '',
+    pinSalt: '',
+    idleLockMinutes: 0,    // 0 = disabled
 
-    // Core Utilities
+    // Media & Utilities
     unlockViewOnce: true,
     enableQuickReplies: true,
     enableSyntaxHighlight: true,
-
-    // Status & Stories
-    incognitoStatus: true,
     enableStoryDownload: true,
 
     // Productivity
     enhanceVoiceNotes: true,
+    defaultVnSpeed: 1,
     enableChatFilters: true,
+    defaultCountryCode: '62',
 
     // Bulk Sender
     blastMinDelay: 6,
@@ -79,133 +75,913 @@
     // Auto-Responder
     enableAutoResponder: false,
     autoResponderCooldown: 5,
+    autoResponderIgnoreGroups: true,
     autoReplyRules: DEFAULT_AUTO_REPLY_RULES,
 
     // Quick Replies
-    quickReplies: DEFAULT_QUICK_REPLIES
+    quickReplies: DEFAULT_QUICK_REPLIES,
+
+    // Local Contact Notes (CRM Mini), Blast Presets, Reminders & Direct Chat History
+    contactNotes: [],
+    blastPresets: [],
+    reminders: [],
+    recentDirectChats: []
   };
 
-  let settings = loadSettings();
-  let isLocked = false;
-  let enteredPin = '';
-  let activeChatFilter = 'all';
+  const VALID_VN_SPEEDS = [1, 1.25, 1.5, 2, 2.5, 3];
+  const VALID_MATCH_TYPES = ['contains', 'exact', 'startsWith', 'word'];
+  const CONTACT_NOTE_TAGS = ['general', 'vip', 'followup', 'pending', 'paid'];
+  const COUNTRY_CODE_PRESETS = [
+    { code: '62', label: 'ID +62' },
+    { code: '60', label: 'MY +60' },
+    { code: '65', label: 'SG +65' },
+    { code: '1', label: 'US +1' },
+    { code: '44', label: 'UK +44' },
+    { code: '91', label: 'IN +91' },
+    { code: '81', label: 'JP +81' },
+    { code: '61', label: 'AU +61' }
+  ];
+  const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-  // Bulk Sender Engine State
-  let isBlastRunning = false;
-  let isBlastPaused = false;
-  let shouldAbortBlast = false;
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
 
-  // Bulk Number Checker State
-  let isCheckerRunning = false;
-  let isCheckerPaused = false;
-  let shouldAbortChecker = false;
-  let validNumbersList = [];
-  let invalidNumbersList = [];
+  function escapeRegExp(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
 
-  // Exporter State
-  let exportedContactsList = [];
-
-  // Auto-Responder Cooldown Tracker (senderPhone + '_' + ruleId -> timestamp)
-  const autoReplyCooldownMap = new Map();
-
-  function loadSettings() {
-    try {
-      const saved = localStorage.getItem(STATE_KEY);
-      if (!saved) return { ...DEFAULT_SETTINGS };
-      const parsed = JSON.parse(saved);
-      return {
-        ...DEFAULT_SETTINGS,
-        ...parsed,
-        quickReplies: Array.isArray(parsed.quickReplies) && parsed.quickReplies.length > 0
-          ? parsed.quickReplies
-          : DEFAULT_QUICK_REPLIES,
-        autoReplyRules: Array.isArray(parsed.autoReplyRules) && parsed.autoReplyRules.length > 0
-          ? parsed.autoReplyRules
-          : DEFAULT_AUTO_REPLY_RULES
-      };
-    } catch (e) {
-      return { ...DEFAULT_SETTINGS };
+  /**
+   * Escapes a CSV cell and neutralizes Excel formula injection (=, +, -, @, \t, \r).
+   */
+  function escapeCsvCell(value) {
+    let str = value === null || value === undefined ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = "'" + str;
     }
+    return `"${str.replace(/"/g, '""')}"`;
   }
 
-  function saveSettings() {
-    try {
-      localStorage.setItem(STATE_KEY, JSON.stringify(settings));
-    } catch (e) {}
-    applyPrivacyClasses();
+  /**
+   * Serializes rows to UTF-8 CSV with BOM for clean Microsoft Excel display.
+   */
+  function csvFromRows(headers, rows) {
+    const headerLine = headers.map(escapeCsvCell).join(',');
+    const bodyLines = rows.map((row) => row.map(escapeCsvCell).join(','));
+    return '\uFEFF' + [headerLine, ...bodyLines].join('\r\n');
   }
 
+  /**
+   * Builds a vCard 3.0 export string from contact entries.
+   */
+  function vcardFromContacts(contacts) {
+    return contacts.map((c) => {
+      const cleanName = String(c.name || c.phone || 'Contact').replace(/[\r\n;]/g, ' ').trim();
+      const cleanPhone = String(c.phone || '').replace(/[^\d+]/g, '');
+      const tel = cleanPhone.startsWith('+') ? cleanPhone : `+${cleanPhone}`;
+      return [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `FN:${cleanName}`,
+        `TEL;TYPE=CELL:${tel}`,
+        'END:VCARD'
+      ].join('\r\n');
+    }).join('\r\n');
+  }
+
+  function sanitizeFileName(name, fallback = 'export') {
+    const cleaned = String(name || '')
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+      .replace(/\s+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80);
+    return cleaned || fallback;
+  }
+
+  /**
+   * Normalizes phone numbers consistently using a default country code (default: 62 / Indonesia).
+   */
+  function normalizePhone(raw, defaultCountryCode = '62') {
+    const cc = String(defaultCountryCode || '62').replace(/\D/g, '') || '62';
+    let digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) return '';
+
+    if (digits.startsWith('00')) {
+      digits = digits.slice(2);
+    }
+    if (digits.startsWith('0')) {
+      digits = cc + digits.slice(1);
+    } else if (digits.startsWith(cc + '0')) {
+      // Fix common typo like 6208123...
+      digits = cc + digits.slice(cc.length + 1);
+    }
+    return digits;
+  }
+
+  /**
+   * Parses raw bulk number input into normalized unique phone numbers plus stats.
+   */
+  function parseNumbersInput(raw, options = {}) {
+    const { defaultCountryCode = '62', deduplicate = true } = options;
+    const tokens = String(raw || '')
+      .split(/[\n,;|\t]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const seen = new Set();
+    const numbers = [];
+    let duplicatesRemoved = 0;
+    let invalidCount = 0;
+
+    for (const token of tokens) {
+      const normalized = normalizePhone(token, defaultCountryCode);
+      if (normalized.length < 7 || normalized.length > 16) {
+        invalidCount++;
+        continue;
+      }
+      if (deduplicate) {
+        if (seen.has(normalized)) {
+          duplicatesRemoved++;
+          continue;
+        }
+        seen.add(normalized);
+      }
+      numbers.push(normalized);
+    }
+
+    return { numbers, duplicatesRemoved, invalidCount };
+  }
+
+  /**
+   * Parses recipient lines supporting plain phones OR personalized `phone,name` / `phone|name` / `phone;name`.
+   * Automatically skips CSV header rows like `phone,name` or `nomor,nama`.
+   */
+  function parseRecipientsInput(raw, options = {}) {
+    const { defaultCountryCode = '62', deduplicate = true } = options;
+    const lines = String(raw || '').split(/\r?\n/);
+    const seen = new Set();
+    const recipients = [];
+    let duplicatesRemoved = 0;
+    let invalidCount = 0;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      // Skip common CSV header lines cleanly
+      if (/^(["']?(?:phone|nomor|number|no|hp|telp|nama|name)["']?\s*[,;|\t]?)+$/i.test(line)) {
+        continue;
+      }
+
+      const delimMatch = line.match(/[,;|\t]/);
+      let phonePart = line;
+      let namePart = '';
+
+      if (delimMatch) {
+        const parts = line.split(/[,;|\t]/).map((s) => s.trim().replace(/^["']|["']$/g, ''));
+        const p0Digits = parts[0].replace(/\D/g, '');
+        const p1Digits = (parts[1] || '').replace(/\D/g, '');
+
+        // Handle both `phone,name` and `name,phone` formats automatically
+        if (p0Digits.length >= 7 && p0Digits.length <= 16) {
+          phonePart = parts[0];
+          namePart = parts[1] || '';
+        } else if (p1Digits.length >= 7 && p1Digits.length <= 16) {
+          phonePart = parts[1];
+          namePart = parts[0] || '';
+        } else {
+          // Might be comma-separated plain numbers on a single line
+          for (const part of parts) {
+            if (!part) continue;
+            const norm = normalizePhone(part, defaultCountryCode);
+            if (norm.length < 7 || norm.length > 16) {
+              invalidCount++;
+              continue;
+            }
+            if (deduplicate && seen.has(norm)) {
+              duplicatesRemoved++;
+              continue;
+            }
+            seen.add(norm);
+            recipients.push({ phone: norm, name: '' });
+          }
+          continue;
+        }
+      }
+
+      const normalized = normalizePhone(phonePart, defaultCountryCode);
+      if (normalized.length < 7 || normalized.length > 16) {
+        invalidCount++;
+        continue;
+      }
+      if (deduplicate && seen.has(normalized)) {
+        duplicatesRemoved++;
+        continue;
+      }
+      seen.add(normalized);
+      recipients.push({ phone: normalized, name: namePart.slice(0, 80) });
+    }
+
+    return { recipients, duplicatesRemoved, invalidCount };
+  }
+
+  /**
+   * Resolves spintax variations like `{Halo|Hai|{Selamat Pagi|Pagi}}` safely with an iteration cap.
+   */
+  function resolveSpintax(text, rng = Math.random) {
+    if (!text) return '';
+    const regex = /\{([^{}]+)\}/g;
+    let result = String(text);
+    let iterations = 0;
+
+    while (iterations < 15 && regex.test(result)) {
+      regex.lastIndex = 0;
+      let changed = false;
+      result = result.replace(regex, (match, choices) => {
+        if (!choices.includes('|')) {
+          return match; // Preserve template placeholders like {nomor} or {date}
+        }
+        changed = true;
+        const parts = choices.split('|');
+        const idx = Math.min(parts.length - 1, Math.floor(rng() * parts.length));
+        return parts[idx].trim();
+      });
+      if (!changed) break;
+      iterations++;
+    }
+
+    return result;
+  }
+
+  /**
+   * Formats message templates with dynamic placeholders.
+   */
+  function formatTemplate(text, vars = {}, now = new Date()) {
+    const locale = vars.locale === 'en' ? 'en-US' : 'id-ID';
+    const dateStr = now.toLocaleDateString(locale);
+    const timeStr = now.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    const dayStr = now.toLocaleDateString(locale, { weekday: 'long' });
+    const replacements = {
+      nomor: vars.phone || '',
+      number: vars.phone || '',
+      nama: vars.name || '',
+      name: vars.name || '',
+      hari: vars.day || dayStr,
+      day: vars.day || dayStr,
+      tanggal: vars.date || dateStr,
+      date: vars.date || dateStr,
+      waktu: vars.time || timeStr,
+      time: vars.time || timeStr
+    };
+
+    return String(text || '').replace(/\{(nomor|number|nama|name|hari|day|tanggal|date|waktu|time)\}/gi, (match, key) => {
+      const value = replacements[key.toLowerCase()];
+      return value !== undefined ? value : match;
+    });
+  }
+
+  /**
+   * Computes a local datetime-local input string (`YYYY-MM-DDTHH:mm`) for quick reminder presets.
+   */
+  function buildQuickReminderLocalValue(preset, nowMs = Date.now()) {
+    const d = new Date(nowMs);
+    d.setSeconds(0, 0);
+    if (preset === '15m') {
+      d.setMinutes(d.getMinutes() + 15);
+    } else if (preset === '1h') {
+      d.setHours(d.getHours() + 1);
+    } else if (preset === '3h') {
+      d.setHours(d.getHours() + 3);
+    } else if (preset === 'tomorrow9') {
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+    }
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  /**
+   * Filters command palette entries by case-insensitive substring match against label or keywords.
+   */
+  function filterCommandItems(items, query) {
+    if (!Array.isArray(items)) return [];
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => {
+      const hay = `${item.label || ''} ${item.keywords || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  /**
+   * Detects a trailing `/query` quick-reply command at the end of composer text.
+   * Requires `/` at start of text or preceded by whitespace (ignores URLs like https://...).
+   */
+  function extractTrailingSlashQuery(text) {
+    const str = String(text || '');
+    const match = str.match(/(?:^|\s)(\/([a-zA-Z0-9_-]*))$/);
+    if (!match) return null;
+    return {
+      token: match[1],
+      query: match[2].toLowerCase(),
+      startIndex: str.length - match[1].length
+    };
+  }
+
+  /**
+   * Replaces only the trailing `/query` token, keeping any text already typed before it.
+   */
+  function replaceTrailingSlashQuery(text, replacement) {
+    const info = extractTrailingSlashQuery(text);
+    if (!info) return String(replacement || '');
+    return String(text || '').slice(0, info.startIndex) + String(replacement || '');
+  }
+
+  /**
+   * Single-pass syntax highlighter tokenizer.
+   * Never re-runs regex over already-generated HTML tags (fixes tag corruption bug).
+   */
+  function applySyntaxColoring(code) {
+    const src = String(code || '');
+    const tokenRegex = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|import|export|from|default|class|extends|def|async|await|try|catch|finally|throw|new|typeof|instanceof|true|false|null|undefined|None|True|False)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+    let out = '';
+    let lastIndex = 0;
+    let match;
+
+    while ((match = tokenRegex.exec(src)) !== null) {
+      if (match.index > lastIndex) {
+        out += escapeHtml(src.slice(lastIndex, match.index));
+      }
+
+      const [full, comment, str, keyword, number] = match;
+      if (comment) {
+        out += `<span class="rk-hl-comment">${escapeHtml(comment)}</span>`;
+      } else if (str) {
+        out += `<span class="rk-hl-string">${escapeHtml(str)}</span>`;
+      } else if (keyword) {
+        out += `<span class="rk-hl-keyword">${escapeHtml(keyword)}</span>`;
+      } else if (number) {
+        out += `<span class="rk-hl-number">${escapeHtml(number)}</span>`;
+      } else {
+        out += escapeHtml(full);
+      }
+
+      lastIndex = tokenRegex.lastIndex;
+    }
+
+    if (lastIndex < src.length) {
+      out += escapeHtml(src.slice(lastIndex));
+    }
+
+    return out;
+  }
+
+  /**
+   * Matches incoming message text against enabled auto-reply rules.
+   * Supports comma-separated keywords per rule and match types: contains, exact, startsWith, word.
+   */
+  function matchAutoReplyRule(rawText, rules) {
+    if (!rawText || !Array.isArray(rules)) return null;
+    const text = String(rawText).trim().toLowerCase();
+    if (!text) return null;
+
+    for (const rule of rules) {
+      if (!rule || !rule.enabled || !rule.keyword || !rule.replyText) continue;
+      const keywords = String(rule.keyword)
+        .split(',')
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+
+      const matchType = VALID_MATCH_TYPES.includes(rule.matchType) ? rule.matchType : 'contains';
+
+      const matched = keywords.some((kw) => {
+        if (matchType === 'exact') return text === kw;
+        if (matchType === 'startsWith') return text.startsWith(kw);
+        if (matchType === 'word') {
+          const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(kw)}($|[^\\p{L}\\p{N}])`, 'iu');
+          return re.test(text);
+        }
+        return text.includes(kw);
+      });
+
+      if (matched) return rule;
+    }
+
+    return null;
+  }
+
+  function clampNumber(value, min, max, fallback) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(num)));
+  }
+
+  function sanitizeQuickReplies(list, fallback) {
+    if (!Array.isArray(list)) return fallback.map((q) => ({ ...q }));
+    const cleaned = [];
+    for (let i = 0; i < list.length && cleaned.length < 200; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      let trigger = typeof item.trigger === 'string' ? item.trigger.trim() : '';
+      const text = typeof item.text === 'string' ? item.text.trim() : '';
+      if (!trigger || !text) continue;
+      if (!trigger.startsWith('/')) trigger = '/' + trigger;
+      cleaned.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `qr_${Date.now()}_${i}`,
+        trigger: trigger.slice(0, 32),
+        text: text.slice(0, 4000)
+      });
+    }
+    return cleaned;
+  }
+
+  function sanitizeAutoReplyRules(list, fallback) {
+    if (!Array.isArray(list)) return fallback.map((r) => ({ ...r }));
+    const cleaned = [];
+    for (let i = 0; i < list.length && cleaned.length < 200; i++) {
+      const rule = list[i];
+      if (!rule || typeof rule !== 'object') continue;
+      const keyword = typeof rule.keyword === 'string' ? rule.keyword.trim() : '';
+      const replyText = typeof rule.replyText === 'string' ? rule.replyText.trim() : '';
+      if (!keyword || !replyText) continue;
+      const matchType = VALID_MATCH_TYPES.includes(rule.matchType) ? rule.matchType : 'contains';
+      cleaned.push({
+        id: typeof rule.id === 'string' && rule.id.trim() ? rule.id.trim().slice(0, 40) : `ar_${Date.now()}_${i}`,
+        keyword: keyword.slice(0, 200),
+        matchType,
+        replyText: replyText.slice(0, 4000),
+        enabled: rule.enabled !== false,
+        hits: clampNumber(rule.hits, 0, 1000000, 0),
+        lastTriggeredAt: typeof rule.lastTriggeredAt === 'string' && !Number.isNaN(Date.parse(rule.lastTriggeredAt))
+          ? rule.lastTriggeredAt
+          : ''
+      });
+    }
+    return cleaned;
+  }
+
+  function sanitizeContactNotes(list) {
+    if (!Array.isArray(list)) return [];
+    const cleaned = [];
+    for (let i = 0; i < list.length && cleaned.length < 500; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      const contact = typeof item.contact === 'string' ? item.contact.trim() : '';
+      const note = typeof item.note === 'string' ? item.note.trim() : '';
+      if (!contact || !note) continue;
+      const tag = CONTACT_NOTE_TAGS.includes(item.tag) ? item.tag : 'general';
+      const updatedAt = typeof item.updatedAt === 'string' && !Number.isNaN(Date.parse(item.updatedAt))
+        ? item.updatedAt
+        : new Date().toISOString();
+      cleaned.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `note_${Date.now()}_${i}`,
+        contact: contact.slice(0, 100),
+        phone: typeof item.phone === 'string' ? item.phone.replace(/[^\d+]/g, '').slice(0, 20) : '',
+        tag,
+        note: note.slice(0, 2000),
+        updatedAt
+      });
+    }
+    return cleaned;
+  }
+
+  function sanitizeRecentDirectChats(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const cleaned = [];
+    for (const raw of list) {
+      const digits = String(raw || '').replace(/\D/g, '');
+      if (digits.length < 7 || digits.length > 16 || seen.has(digits)) continue;
+      seen.add(digits);
+      cleaned.push(digits);
+      if (cleaned.length >= 10) break;
+    }
+    return cleaned;
+  }
+
+  function pushCappedEntry(list, entry, max = 100) {
+    const arr = Array.isArray(list) ? list : [];
+    arr.push(entry);
+    while (arr.length > max) {
+      arr.shift();
+    }
+    return arr;
+  }
+
+  function mergeByKey(existing, incoming, keyFn) {
+    const map = new Map();
+    for (const item of existing) {
+      map.set(keyFn(item), { ...item });
+    }
+    for (const item of incoming) {
+      map.set(keyFn(item), { ...item });
+    }
+    return Array.from(map.values());
+  }
+
+  function isBlockCodeElement(tagName, text) {
+    const tag = String(tagName || '').toLowerCase();
+    if (tag === 'pre') return true;
+    return String(text || '').includes('\n');
+  }
+
+  /**
+   * Validates and sanitizes settings from localStorage or JSON backup imports.
+   * Strips prototype-pollution keys and enforces types & numeric ranges.
+   */
+  function sanitizeBlastPresets(list) {
+    if (!Array.isArray(list)) return [];
+    const cleaned = [];
+    for (let i = 0; i < list.length && cleaned.length < 50; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      const message = typeof item.message === 'string' ? item.message.trim() : '';
+      if (!name || !message) continue;
+      cleaned.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `bp_${Date.now()}_${i}`,
+        name: name.slice(0, 60),
+        message: message.slice(0, 4000)
+      });
+    }
+    return cleaned;
+  }
+
+  function sanitizeReminders(list) {
+    if (!Array.isArray(list)) return [];
+    const cleaned = [];
+    for (let i = 0; i < list.length && cleaned.length < 200; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') continue;
+      const title = typeof item.title === 'string' ? item.title.trim() : '';
+      const dueMs = Date.parse(item.dueAt);
+      if (!title || Number.isNaN(dueMs)) continue;
+      cleaned.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 40) : `rem_${Date.now()}_${i}`,
+        title: title.slice(0, 120),
+        phone: typeof item.phone === 'string' ? item.phone.replace(/[^\d+]/g, '').slice(0, 20) : '',
+        dueAt: new Date(dueMs).toISOString(),
+        fired: Boolean(item.fired)
+      });
+    }
+    return cleaned.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
+  }
+
+  function getDueReminders(reminders, nowMs = Date.now()) {
+    if (!Array.isArray(reminders)) return [];
+    return reminders.filter((r) => r && !r.fired && Date.parse(r.dueAt) <= nowMs);
+  }
+
+  /**
+   * Selects the largest visible media candidate (area width*height) preferring videos over tiny thumbnails.
+   * Each candidate: { src, isVideo, width, height }.
+   */
+  function pickLargestMediaCandidate(candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    const valid = candidates.filter((c) => c && typeof c.src === 'string' && c.src.trim().length > 0);
+    if (valid.length === 0) return null;
+
+    // Prefer candidates larger than typical avatar thumbnails (80x80)
+    const nonAvatar = valid.filter((c) => Math.max(Number(c.width) || 0, Number(c.height) || 0) >= 120);
+    const pool = nonAvatar.length > 0 ? nonAvatar : valid;
+
+    return pool.reduce((best, cur) => {
+      const bestArea = (Number(best.width) || 0) * (Number(best.height) || 0);
+      const curArea = (Number(cur.width) || 0) * (Number(cur.height) || 0);
+      if (cur.isVideo && !best.isVideo && curArea >= 10000) return cur;
+      if (best.isVideo && !cur.isVideo && bestArea >= 10000) return best;
+      return curArea > bestArea ? cur : best;
+    });
+  }
+
+  function validateSettings(raw, defaults = DEFAULT_SETTINGS) {
+    const base = {
+      ...defaults,
+      quickReplies: defaults.quickReplies.map((q) => ({ ...q })),
+      autoReplyRules: defaults.autoReplyRules.map((r) => ({ ...r })),
+      contactNotes: Array.isArray(defaults.contactNotes) ? defaults.contactNotes.map((n) => ({ ...n })) : [],
+      blastPresets: Array.isArray(defaults.blastPresets) ? defaults.blastPresets.map((p) => ({ ...p })) : [],
+      reminders: Array.isArray(defaults.reminders) ? defaults.reminders.map((r) => ({ ...r })) : [],
+      recentDirectChats: Array.isArray(defaults.recentDirectChats) ? [...defaults.recentDirectChats] : []
+    };
+
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return base;
+    }
+
+    const input = {};
+    for (const key of Object.keys(raw)) {
+      if (!FORBIDDEN_KEYS.has(key)) {
+        input[key] = raw[key];
+      }
+    }
+
+    const boolKeys = [
+      'blurContacts', 'blurMessages', 'blurMedia', 'pinLockEnabled',
+      'unlockViewOnce', 'enableQuickReplies', 'enableSyntaxHighlight',
+      'enableStoryDownload', 'enhanceVoiceNotes', 'enableChatFilters',
+      'enableAutoResponder', 'autoResponderIgnoreGroups'
+    ];
+
+    for (const k of boolKeys) {
+      if (typeof input[k] === 'boolean') {
+        base[k] = input[k];
+      }
+    }
+
+    if (typeof input.pinCode === 'string' && /^\d{4}$/.test(input.pinCode)) {
+      base.pinCode = input.pinCode;
+    }
+    if (typeof input.pinHash === 'string' && /^[a-f0-9]{64}$/i.test(input.pinHash)) {
+      base.pinHash = input.pinHash.toLowerCase();
+    }
+    if (typeof input.pinSalt === 'string' && /^[a-f0-9]{16,64}$/i.test(input.pinSalt)) {
+      base.pinSalt = input.pinSalt.toLowerCase();
+    }
+
+    base.idleLockMinutes = clampNumber(input.idleLockMinutes, 0, 240, defaults.idleLockMinutes);
+    base.blastMinDelay = clampNumber(input.blastMinDelay, 2, 120, defaults.blastMinDelay);
+    base.blastMaxDelay = clampNumber(input.blastMaxDelay, 3, 300, defaults.blastMaxDelay);
+    if (base.blastMaxDelay < base.blastMinDelay) {
+      base.blastMaxDelay = base.blastMinDelay;
+    }
+    base.checkerDelay = clampNumber(input.checkerDelay, 1, 30, defaults.checkerDelay);
+    base.autoResponderCooldown = clampNumber(input.autoResponderCooldown, 1, 1440, defaults.autoResponderCooldown);
+
+    if (VALID_VN_SPEEDS.includes(Number(input.defaultVnSpeed))) {
+      base.defaultVnSpeed = Number(input.defaultVnSpeed);
+    }
+
+    if (typeof input.defaultCountryCode === 'string') {
+      const cc = input.defaultCountryCode.replace(/\D/g, '').slice(0, 4);
+      if (cc) base.defaultCountryCode = cc;
+    }
+
+    if (Array.isArray(input.quickReplies)) {
+      base.quickReplies = sanitizeQuickReplies(input.quickReplies, defaults.quickReplies);
+    }
+    if (Array.isArray(input.autoReplyRules)) {
+      base.autoReplyRules = sanitizeAutoReplyRules(input.autoReplyRules, defaults.autoReplyRules);
+    }
+    if (Array.isArray(input.contactNotes)) {
+      base.contactNotes = sanitizeContactNotes(input.contactNotes);
+    }
+    if (Array.isArray(input.blastPresets)) {
+      base.blastPresets = sanitizeBlastPresets(input.blastPresets);
+    }
+    if (Array.isArray(input.reminders)) {
+      base.reminders = sanitizeReminders(input.reminders);
+    }
+    if (Array.isArray(input.recentDirectChats)) {
+      base.recentDirectChats = sanitizeRecentDirectChats(input.recentDirectChats);
+    }
+
+    return base;
+  }
+
+  /**
+   * Applies a validated backup payload either by replacing settings or merging list collections.
+   */
+  function applyBackupPayload(currentSettings, rawBackupSettings, mode = 'replace', defaults = DEFAULT_SETTINGS) {
+    const incoming = validateSettings(rawBackupSettings, defaults);
+    if (mode !== 'merge') return incoming;
+
+    return {
+      ...currentSettings,
+      quickReplies: mergeByKey(
+        currentSettings.quickReplies || [],
+        incoming.quickReplies || [],
+        (q) => q.trigger.toLowerCase()
+      ).slice(0, 200),
+      autoReplyRules: mergeByKey(
+        currentSettings.autoReplyRules || [],
+        incoming.autoReplyRules || [],
+        (r) => `${r.matchType}:${r.keyword.toLowerCase()}`
+      ).slice(0, 200),
+      contactNotes: mergeByKey(
+        currentSettings.contactNotes || [],
+        incoming.contactNotes || [],
+        (n) => `${n.contact.toLowerCase()}:${n.id}`
+      ).slice(0, 500),
+      blastPresets: mergeByKey(
+        currentSettings.blastPresets || [],
+        incoming.blastPresets || [],
+        (p) => p.name.toLowerCase()
+      ).slice(0, 50),
+      reminders: mergeByKey(
+        currentSettings.reminders || [],
+        incoming.reminders || [],
+        (r) => `${r.title.toLowerCase()}:${r.dueAt}`
+      ).slice(0, 200),
+      recentDirectChats: sanitizeRecentDirectChats([
+        ...(incoming.recentDirectChats || []),
+        ...(currentSettings.recentDirectChats || [])
+      ])
+    };
+  }
+
+  /**
+   * Computes SHA-256 hex digest using Web Crypto API (supported in Chromium & Node 18+).
+   */
+  async function sha256Hex(input) {
+    const subtle = (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle)
+      ? globalThis.crypto.subtle
+      : null;
+    if (!subtle) {
+      throw new Error('Web Crypto API is unavailable');
+    }
+    const enc = new TextEncoder();
+    const buf = await subtle.digest('SHA-256', enc.encode(String(input)));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  function generateHexSalt(byteLen = 16) {
+    const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      const bytes = new Uint8Array(byteLen);
+      cryptoObj.getRandomValues(bytes);
+      return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    let out = '';
+    for (let i = 0; i < byteLen; i++) {
+      out += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+    }
+    return out;
+  }
+
+  async function createPinRecord(pin) {
+    const salt = generateHexSalt(16);
+    const hash = await sha256Hex(`xenowa:${salt}:${pin}`);
+    return { pinHash: hash, pinSalt: salt, pinCode: '' };
+  }
+
+  async function verifyPinInput(inputPin, currentSettings) {
+    const candidate = String(inputPin || '');
+    if (!/^\d{4}$/.test(candidate)) return false;
+
+    if (currentSettings.pinHash && currentSettings.pinSalt) {
+      const computed = await sha256Hex(`xenowa:${currentSettings.pinSalt}:${candidate}`);
+      return computed === currentSettings.pinHash;
+    }
+
+    // Legacy plaintext fallback (migrated automatically on successful verify/update)
+    const legacy = currentSettings.pinCode || '7777';
+    return candidate === legacy;
+  }
+
+  const XenoCore = {
+    DEFAULT_QUICK_REPLIES,
+    DEFAULT_AUTO_REPLY_RULES,
+    DEFAULT_SETTINGS,
+    VALID_VN_SPEEDS,
+    VALID_MATCH_TYPES,
+    CONTACT_NOTE_TAGS,
+    COUNTRY_CODE_PRESETS,
+    escapeHtml,
+    escapeRegExp,
+    escapeCsvCell,
+    csvFromRows,
+    vcardFromContacts,
+    sanitizeFileName,
+    normalizePhone,
+    parseNumbersInput,
+    parseRecipientsInput,
+    resolveSpintax,
+    formatTemplate,
+    buildQuickReminderLocalValue,
+    filterCommandItems,
+    extractTrailingSlashQuery,
+    replaceTrailingSlashQuery,
+    applySyntaxColoring,
+    matchAutoReplyRule,
+    clampNumber,
+    sanitizeQuickReplies,
+    sanitizeAutoReplyRules,
+    sanitizeContactNotes,
+    sanitizeBlastPresets,
+    sanitizeReminders,
+    getDueReminders,
+    pickLargestMediaCandidate,
+    sanitizeRecentDirectChats,
+    pushCappedEntry,
+    mergeByKey,
+    isBlockCodeElement,
+    validateSettings,
+    applyBackupPayload,
+    sha256Hex,
+    createPinRecord,
+    verifyPinInput
+  };
+
+
+  // --- Module: 02-i18n.js ---
   // ========================================================
-  // Professional I18N Dictionary (ID & EN)
-  // Clean, natural typography without slashes or emojis
+  // Complete Bilingual I18N Dictionary (ID & EN)
+  // Zero hardcoded UI strings outside this dictionary
   // ========================================================
   const I18N = {
     id: {
       title: 'Pengaturan XenoWA',
       headerBtnTooltip: 'Pengaturan XenoWA',
+      close: 'Tutup',
+      cancel: 'Batal',
+      confirm: 'Konfirmasi',
+      yes: 'Ya',
+      no: 'Tidak',
       tabs: {
         general: 'Fitur',
         autotext: 'Autotext',
+        notes: 'Catatan',
         blast: 'Pesan Massal',
         checker: 'Cek Nomor',
         autoReply: 'Auto-Reply',
-        export: 'Ekspor Kontak'
+        export: 'Ekspor Kontak',
+        desktop: 'Desktop'
       },
       sections: {
         directChat: 'Kirim Pesan Langsung Tanpa Simpan Nomor',
-        statusStories: 'Fitur Status dan Cerita',
         privacySecurity: 'Privasi dan Keamanan',
+        mediaTools: 'Media dan Status',
         productivity: 'Produktivitas dan Tampilan',
-        backup: 'Pencadangan dan Sinkronisasi Setelan',
+        backup: 'Pencadangan dan Pemulihan Setelan',
         storage: 'Penyimpanan dan Cache Memori'
       },
       directChat: {
-        placeholder: 'Nomor telepon internasional (contoh: 628123456789)',
-        button: 'Buka Obrolan'
+        placeholder: 'Nomor telepon (contoh: 08123456789 atau 628123456789)',
+        button: 'Buka Obrolan',
+        invalidNotice: 'Masukkan nomor telepon yang valid (minimal 7 digit).',
+        recentTitle: 'Riwayat terakhir:',
+        clearRecent: 'Hapus'
       },
       features: {
-        incognitoStatus: {
-          title: 'Lihat Status Tanpa Ketahuan',
-          desc: 'Mencegah pengiriman tanda dilihat (view receipt) saat melihat status kontak.'
+        blurContacts: {
+          title: 'Sensor Nama & Foto Kontak',
+          desc: 'Menyamarkan nama dan foto profil kontak hingga kursor diarahkan ke atasnya.'
+        },
+        blurMessages: {
+          title: 'Sensor Isi Pesan',
+          desc: 'Menyamarkan teks pesan obrolan hingga kursor diarahkan ke atasnya.'
+        },
+        blurMedia: {
+          title: 'Sensor Foto & Video',
+          desc: 'Menyamarkan media gambar dan video di obrolan hingga kursor diarahkan ke atasnya.'
         },
         storyDownload: {
-          title: 'Tombol Unduh Status Otomatis',
-          desc: 'Menampilkan tombol unduh untuk menyimpan foto dan video status ke komputer Anda.'
+          title: 'Tombol Unduh Status',
+          desc: 'Menampilkan tombol unduh saat membuka foto atau video status.'
         },
         viewOnce: {
-          title: 'Buka Media Sekali Lihat Tanpa Batas',
-          desc: 'Izinkan membuka, memutar ulang, dan mengunduh foto serta video sekali lihat (view-once).'
-        },
-        privacyBlur: {
-          title: 'Sensor Tampilan (Privacy Blur)',
-          desc: 'Menyamarkan isi pesan, media, dan nama kontak saat kursor tidak berada di atasnya.'
+          title: 'Deteksi Media Sekali Lihat',
+          desc: 'Menampilkan tombol pratinjau/simpan apabila media view-once tersedia di DOM aktif. Catatan: media yang sudah kedaluwarsa atau belum dimuat server tidak dapat diakses.'
         },
         quickReplies: {
-          title: 'Sistem Pesan Cepat Autotext',
-          desc: 'Akses template balasan pesan dengan mengetik garis miring (/) di kolom obrolan.'
+          title: 'Autotext Cepat (/)',
+          desc: 'Ketik / di kolom obrolan untuk memilih template. Gunakan Panah, Tab, Enter, atau Esc.'
         },
         voiceNotes: {
-          title: 'Kontrol Audio Voice Note',
-          desc: 'Pilihan kecepatan pemutaran hingga 3x serta tombol unduh file audio rekaman VN.'
+          title: 'Kontrol Kecepatan & Unduh Voice Note',
+          desc: 'Menambahkan tombol kecepatan putar (1x - 3x) dan unduh pada pemutar audio.'
         },
         chatFilters: {
           title: 'Bilah Filter Kategori Chat',
-          desc: 'Bilah navigasi cepat di atas daftar chat (Semua, Belum Dibaca, Grup, Pribadi).'
+          desc: 'Filter cepat di atas daftar obrolan (Semua, Belum Dibaca, Grup, Pribadi) dengan jumlah live.'
         },
         syntaxHighlight: {
           title: 'Format Kode Pemrograman',
-          desc: 'Otomatis memformat dan mewarnai blok kode program di dalam pesan obrolan.'
+          desc: 'Mewarnai blok kode di dalam pesan obrolan serta menambahkan tombol salin kode.'
+        },
+        countryCode: {
+          title: 'Kode Negara Default',
+          desc: 'Dipakai untuk menormalisasi nomor yang diawali 0 (misalnya 62 untuk Indonesia).'
+        },
+        vnSpeed: {
+          title: 'Kecepatan Voice Note Bawaan',
+          desc: 'Kecepatan awal saat pemutar audio muncul.'
         }
       },
       security: {
         changePin: 'Ubah PIN',
         lockNow: 'Kunci Layar Sekarang',
+        lockAll: 'Kunci Semua Akun',
         autoLockTitle: 'Kunci PIN Saat Memulai',
-        autoLockDesc: 'Otomatis mengunci layar dengan PIN saat aplikasi XenoWA dibuka.',
+        autoLockDesc: 'Otomatis mengunci layar dengan PIN saat XenoWA dibuka.',
+        idleLockTitle: 'Kunci Otomatis Saat Tidak Aktif',
+        idleLockDesc: 'Mengunci layar otomatis jika tidak ada aktivitas mouse/keyboard.',
+        idleDisabled: 'Nonaktif',
+        idleMinutes: '{min} menit',
         pinUpdated: 'PIN Berhasil Diperbarui',
-        pinUpdatedDesc: 'PIN keamanan Anda telah diperbarui dengan aman.',
+        pinUpdatedDesc: 'PIN disimpan menggunakan hash SHA-256 dengan salt acak.',
         modalTitle: 'Ubah PIN Keamanan',
-        modalDesc: 'Gunakan 4 digit angka untuk mengamankan akses ke pesan Anda. PIN bawaan adalah 7777 jika belum pernah diubah.',
+        modalDesc: 'Gunakan 4 digit angka. PIN disimpan sebagai hash SHA-256. PIN bawaan adalah 7777 jika belum diubah.',
         currentPinLabel: 'PIN Saat Ini',
         currentPinPlaceholder: 'Masukkan PIN saat ini',
         newPinLabel: 'PIN Baru (4 Digit)',
@@ -220,217 +996,470 @@
       },
       autotext: {
         total: 'Total Template',
+        searchPlaceholder: 'Cari shortcut atau isi pesan...',
         addNew: 'Tambah Template',
         editTitle: 'Edit Template',
         addTitle: 'Tambah Template Baru',
         triggerLabel: 'Shortcut Pemicu (awali dengan /, contoh: /rek)',
         textLabel: 'Isi Pesan Template',
+        varsHint: 'Variabel didukung: {tanggal}, {waktu}',
         cancel: 'Batal',
         save: 'Simpan',
-        reset: 'Reset ke Bawaan',
+        reset: 'Reset',
+        importBtn: 'Impor JSON',
+        exportBtn: 'Ekspor JSON',
         resetConfirm: 'Kembalikan daftar template autotext ke setelan awal?',
-        deleteConfirm: 'Hapus template autotext ini?',
-        emptyNotice: 'Belum ada autotext tersimpan. Klik tombol Tambah Template di atas.',
+        deleteConfirm: 'Hapus template autotext "{trigger}"?',
+        duplicateError: 'Shortcut "{trigger}" sudah digunakan.',
+        emptyNotice: 'Belum ada autotext tersimpan.',
+        noMatchNotice: 'Tidak ada template yang cocok dengan pencarian.',
         editBtn: 'Edit',
         deleteBtn: 'Hapus',
         savedToast: 'Autotext Disimpan',
-        resetToast: 'Autotext Direset'
+        deletedToast: 'Autotext Dihapus',
+        resetToast: 'Autotext Direset',
+        importedToast: '{count} template berhasil diimpor.',
+        emptyTriggerErr: 'Shortcut pemicu tidak boleh kosong (contoh: /rek).',
+        emptyTextErr: 'Isi pesan template tidak boleh kosong.'
       },
       blast: {
-        guardTitle: 'Proteksi Anti-Spam Aktif',
-        guardDesc: 'Pesan dikirim berurutan dengan jeda waktu acak untuk menjaga keamanan akun Anda.',
+        guardTitle: 'Pengiriman Bertahap & Deduplikasi',
+        guardDesc: 'Nomor duplikat otomatis dihapus. Gunakan jeda acak yang wajar dan patuhi kebijakan WhatsApp.',
         numbersLabel: 'Daftar Nomor Penerima',
-        numbersCount: 'nomor terdeteksi',
-        numbersPlaceholder: 'Masukkan nomor telepon (satu per baris atau pisahkan koma):\n628123456789\n085712345678',
+        importFileBtn: 'Impor TXT/CSV',
+        numbersCount: '{count} unik',
+        duplicatesCount: '{dup} duplikat',
+        invalidCount: '{inv} tidak valid',
+        numbersPlaceholder: 'Satu nomor per baris atau format nomor,nama:\n08123456789, Budi Santoso\n6285712345678',
         messageLabel: 'Isi Pesan Siaran',
-        messagePlaceholder: '{Halo|Hai} Kak! Kami ingin menginfokan pembaruan layanan minggu ini.',
-        spintaxHint: 'Variasi kata: {Halo|Hai|Selamat Pagi}',
-        minDelay: 'Jeda Minimal (detik)',
-        maxDelay: 'Jeda Maksimal (detik)',
+        messagePlaceholder: '{Halo|Hai} {nama}!\nKami ingin menginfokan pembaruan layanan hari {hari} ini.',
+        spintaxHint: 'Spintax: {Halo|Hai} | Variabel: {nama}, {nomor}, {hari}, {tanggal}, {waktu}',
+        previewBtn: 'Pratinjau Pesan',
+        previewTitle: 'Contoh Hasil Pesan',
+        minDelay: 'Jeda Min (detik)',
+        maxDelay: 'Jeda Maks (detik)',
         statusReady: 'Status: Siap',
-        statusSending: 'Status: Mengirim...',
+        statusSending: 'Status: Mengirim',
         statusPaused: 'Status: Dijeda',
         statusStopped: 'Status: Dihentikan',
         statusFinished: 'Status: Selesai',
+        statSent: 'Terkirim',
+        statFailed: 'Gagal',
+        statRemaining: 'Sisa',
         startBtn: 'Mulai Pengiriman',
         pauseBtn: 'Jeda',
         resumeBtn: 'Lanjutkan',
         stopBtn: 'Hentikan',
+        clearLogBtn: 'Bersihkan Log',
+        exportReportBtn: 'Unduh Laporan CSV',
         stopConfirm: 'Hentikan proses pengiriman pesan massal?',
         readyLog: 'Sistem siap untuk pengiriman.',
-        startLog: 'Memulai pengiriman pesan ke {count} kontak...',
+        startLog: 'Memulai pengiriman ke {count} kontak unik...',
         sentLog: '[{current}/{total}] Terkirim ke +{phone}',
         failLog: '[{current}/{total}] Gagal ke +{phone}: {error}',
-        delayLog: 'Jeda aman: menunggu {sec} detik...',
+        delayLog: 'Menunggu {sec} detik...',
         abortLog: 'Pengiriman dihentikan oleh pengguna.',
-        emptyNumbersAlert: 'Silakan masukkan nomor telepon penerima terlebih dahulu.',
-        emptyMessageAlert: 'Silakan isi pesan siaran sebelum memulai pengiriman.'
+        finishLog: 'Selesai. Terkirim: {sent}, Gagal: {failed}.',
+        emptyNumbersAlert: 'Masukkan minimal satu nomor telepon yang valid.',
+        emptyMessageAlert: 'Isi pesan siaran tidak boleh kosong.',
+        errNotRegistered: 'Nomor tidak terdaftar di WhatsApp',
+        errInputTimeout: 'Kolom input chat tidak merespons',
+        errNavigationWarning: 'Navigasi langsung ke URL WhatsApp dapat memuat ulang halaman. Untuk menjaga kestabilan, buka obrolan manual jika terjadi reload.',
+        presetsLabel: 'Preset Pesan Siaran',
+        presetNamePlaceholder: 'Nama preset...',
+        savePresetBtn: 'Simpan Preset',
+        loadPresetPlaceholder: 'Pilih preset tersimpan...',
+        deletePresetBtn: 'Hapus Preset',
+        presetSavedToast: 'Preset pesan siaran disimpan.',
+        presetDeletedToast: 'Preset pesan siaran dihapus.',
+        presetEmptyErr: 'Isi nama preset dan isi pesan terlebih dahulu.',
+        alreadyRunningToast: 'Proses pengiriman sedang berjalan.'
       },
       checker: {
-        title: 'Pemeriksa Nomor WhatsApp Terdaftar',
-        desc: 'Verifikasi validitas nomor telepon secara otomatis sebelum melakukan pengiriman siaran.',
-        inputLabel: 'Daftar Nomor yang Akan Diperiksa',
-        inputPlaceholder: 'Masukkan daftar nomor telepon (satu per baris):\n628123456789\n081298765432',
-        inputCount: 'nomor terdeteksi',
+        title: 'Pemeriksa Nomor WhatsApp',
+        desc: 'Memisahkan hasil secara jujur menjadi Valid, Tidak Terdaftar, dan Timeout/Tidak Diketahui.',
+        inputLabel: 'Daftar Nomor untuk Diperiksa',
+        importFileBtn: 'Impor TXT/CSV',
+        inputPlaceholder: 'Satu nomor per baris:\n08123456789\n6281298765432',
         delayLabel: 'Jeda Pemeriksaan (detik)',
         startBtn: 'Mulai Pemeriksaan',
         pauseBtn: 'Jeda',
         resumeBtn: 'Lanjutkan',
         stopBtn: 'Hentikan',
-        statusReady: 'Status: Siap Memeriksa',
-        statusChecking: 'Status: Memeriksa Nomor...',
-        statusPaused: 'Status: Pemeriksaan Dijeda',
+        statusReady: 'Status: Siap',
+        statusChecking: 'Status: Memeriksa',
+        statusPaused: 'Status: Dijeda',
         statusStopped: 'Status: Dihentikan',
-        statusFinished: 'Status: Selesai Diperiksa',
-        validLabel: 'Nomor Terdaftar (Valid)',
-        invalidLabel: 'Tidak Terdaftar (Invalid)',
-        copyValidBtn: 'Salin Nomor Valid',
-        sendToBlastBtn: 'Kirim ke Pesan Massal',
-        emptyAlert: 'Silakan masukkan nomor telepon yang ingin diperiksa.',
-        copiedToast: 'Nomor valid disalin ke papan klip.',
-        sentToBlastToast: '{count} nomor valid dipindahkan ke tab Pesan Massal.'
+        statusFinished: 'Status: Selesai',
+        validLabel: 'Terdaftar (Valid)',
+        invalidLabel: 'Tidak Terdaftar',
+        unknownLabel: 'Timeout / Tidak Pasti',
+        copyValidBtn: 'Salin Valid',
+        copyInvalidBtn: 'Salin Invalid',
+        exportCsvBtn: 'Ekspor CSV',
+        sendToBlastBtn: 'Ke Pesan Massal',
+        emptyAlert: 'Masukkan minimal satu nomor telepon yang valid.',
+        copiedToast: '{count} nomor disalin ke papan klip.',
+        sentToBlastToast: '{count} nomor valid dipindahkan ke Pesan Massal.',
+        startLog: 'Memeriksa {count} nomor unik...',
+        stopLog: 'Pemeriksaan dihentikan oleh pengguna.',
+        validLog: '[{current}/{total}] +{phone} - Terdaftar (Valid)',
+        invalidLog: '[{current}/{total}] +{phone} - Tidak Terdaftar',
+        unknownLog: '[{current}/{total}] +{phone} - Timeout / Tidak pasti'
       },
       autoReply: {
         title: 'Penjawab Otomatis Pesan Masuk',
-        desc: 'Balas pesan masuk secara otomatis berdasarkan kata kunci yang cocok secara lokal.',
+        desc: 'Membalas pesan baru yang masuk di obrolan aktif berdasarkan aturan kata kunci. Otomatis mengabaikan riwayat lama dan berhenti saat Pesan Massal/Cek Nomor berjalan.',
         enableSwitch: 'Aktifkan Penjawab Otomatis',
-        cooldownLabel: 'Jeda Anti-Spam per Kontak (Menit)',
-        cooldownDesc: 'Pesan balasan yang sama tidak akan dikirim ulang ke kontak yang sama dalam rentang menit ini.',
-        addNewTitle: 'Tambah Aturan Balasan Baru',
-        keywordLabel: 'Kata Kunci Pemicu',
-        keywordPlaceholder: 'Contoh: harga, alamat, rekening',
+        ignoreGroupsTitle: 'Abaikan Obrolan Grup',
+        ignoreGroupsDesc: 'Hanya membalas otomatis pada obrolan pribadi agar tidak mengganggu grup.',
+        cooldownLabel: 'Cooldown per Kontak (Menit)',
+        cooldownDesc: 'Aturan yang sama tidak dikirim ulang ke kontak yang sama dalam rentang ini.',
+        addNewTitle: 'Tambah / Edit Aturan Balasan',
+        keywordLabel: 'Kata Kunci (pisahkan koma untuk beberapa kata)',
+        keywordPlaceholder: 'Contoh: harga, list harga, katalog',
         matchTypeLabel: 'Tipe Pencocokan',
-        matchContains: 'Mengandung Kata Kunci',
-        matchExact: 'Tepat Sama Persis',
-        replyTextLabel: 'Isi Pesan Balasan Otomatis',
-        replyPlaceholder: 'Ketik pesan balasan yang akan otomatis dikirim...',
+        matchContains: 'Mengandung',
+        matchExact: 'Persis Sama',
+        matchStartsWith: 'Diawali Dengan',
+        matchWord: 'Kata Utuh',
+        replyTextLabel: 'Isi Pesan Balasan',
+        replyPlaceholder: 'Ketik balasan otomatis...',
         saveRuleBtn: 'Simpan Aturan',
-        activeRulesTitle: 'Daftar Aturan Balasan Aktif',
-        emptyNotice: 'Belum ada aturan auto-reply tersimpan. Tambah aturan baru di atas.',
-        toastSaved: 'Aturan auto-reply berhasil disimpan.',
-        toastDeleted: 'Aturan auto-reply telah dihapus.',
-        toastSent: 'Auto-reply berhasil dikirim untuk kata kunci: '
+        activeRulesTitle: 'Daftar Aturan Aktif',
+        testTitle: 'Simulator Uji Aturan (Tanpa Kirim Pesan)',
+        testPlaceholder: 'Ketik contoh pesan masuk untuk diuji...',
+        testBtn: 'Uji',
+        testNoMatch: 'Tidak ada aturan aktif yang cocok.',
+        testMatched: 'Cocok dengan "{keyword}" ({type}) → "{reply}"',
+        emptyNotice: 'Belum ada aturan auto-reply tersimpan.',
+        deleteConfirm: 'Hapus aturan auto-reply "{keyword}"?',
+        toastSaved: 'Aturan auto-reply disimpan.',
+        toastDeleted: 'Aturan auto-reply dihapus.',
+        toastSent: 'Auto-reply terkirim untuk kata kunci: ',
+        validationErr: 'Kata kunci dan isi balasan tidak boleh kosong.',
+        hitsLabel: '{count}× terpakai',
+        skipDraftToast: 'Auto-reply dilewati karena ada draf yang belum terkirim.'
       },
       export: {
-        groupTitle: 'Ekspor Anggota Grup WhatsApp',
-        groupDesc: 'Ambil seluruh nomor dan nama peserta dari obrolan grup WhatsApp yang sedang Anda buka.',
+        groupTitle: 'Ekspor Anggota Grup Aktif',
+        groupDesc: 'Ekstrak nomor & nama yang terlihat di drawer info grup yang sedang terbuka.',
         fetchGroupBtn: 'Ambil Anggota Grup Aktif',
-        chatTitle: 'Ekspor Kontak Obrolan Aktif',
-        chatDesc: 'Ekstrak nomor telepon dari daftar obrolan aktif yang sedang dimuat.',
+        fetchGroupLoading: 'Mengekstrak anggota...',
+        chatTitle: 'Ekspor Kontak Daftar Obrolan',
+        chatDesc: 'Ekstrak nomor telepon dari item obrolan yang sedang dimuat di panel kiri.',
         fetchChatsBtn: 'Ambil Daftar Kontak Obrolan',
+        fetchChatsLoading: 'Mengekstrak kontak...',
+        resultsTitle: 'Hasil Ekstraksi Kontak',
+        countLabel: '{count} Kontak',
+        searchPlaceholder: 'Filter nama atau nomor...',
         tableColName: 'Nama / Kontak',
         tableColPhone: 'Nomor Telepon',
         tableColRole: 'Status',
-        downloadCsvBtn: 'Unduh CSV (Excel)',
-        downloadTxtBtn: 'Unduh TXT (Nomor Saja)',
-        sendToBlastBtn: 'Pindahkan ke Pesan Massal',
-        sendToCheckerBtn: 'Pindahkan ke Cek Nomor',
-        noGroupOpenAlert: 'Silakan buka salah satu obrolan grup WhatsApp terlebih dahulu.',
-        noMembersFound: 'Tidak ada peserta yang ditemukan. Pastikan obrolan grup sedang terbuka.',
-        membersFoundToast: '{count} nomor berhasil diambil.',
-        transferredToast: '{count} nomor dipindahkan ke tab {tab}.'
+        roleMember: 'Anggota',
+        roleAdmin: 'Admin',
+        roleContact: 'Kontak',
+        unnamed: 'Tanpa Nama',
+        downloadCsvBtn: 'CSV (Excel)',
+        downloadTxtBtn: 'TXT',
+        downloadVcfBtn: 'vCard (.vcf)',
+        copyBtn: 'Salin Nomor',
+        sendToBlastBtn: 'Ke Pesan Massal',
+        sendToCheckerBtn: 'Ke Cek Nomor',
+        noGroupOpenAlert: 'Buka salah satu obrolan grup terlebih dahulu.',
+        noMembersFound: 'Tidak ada nomor peserta ditemukan. Pastikan panel Info Grup sedang terbuka dan daftar anggota sudah dimuat.',
+        noChatsFound: 'Tidak ada nomor telepon terdeteksi di panel obrolan.',
+        membersFoundToast: '{count} kontak berhasil diekstrak.',
+        transferredToast: '{count} nomor dipindahkan ke tab {tab}.',
+        copiedToast: '{count} nomor disalin ke papan klip.',
+        fetchErrorPrefix: 'Gagal mengekstrak: '
+      },
+      notes: {
+        title: 'Catatan Kontak Lokal',
+        desc: 'Simpan catatan kecil, status tindak lanjut, atau label pelanggan secara lokal di perangkat Anda.',
+        total: 'Total Catatan',
+        searchPlaceholder: 'Cari nama, nomor, atau isi catatan...',
+        filterAll: 'Semua Label',
+        useActiveChatBtn: 'Ambil Chat Aktif',
+        noActiveChatToast: 'Buka salah satu obrolan terlebih dahulu.',
+        contactLabel: 'Nama Kontak / Grup',
+        contactPlaceholder: 'Mis. Budi Santoso',
+        phoneLabel: 'Nomor (Opsional)',
+        phonePlaceholder: 'Mis. 628123456789',
+        tagLabel: 'Label',
+        noteLabel: 'Isi Catatan',
+        notePlaceholder: 'Tulis catatan tindak lanjut, preferensi, atau riwayat singkat...',
+        saveBtn: 'Simpan Catatan',
+        exportCsvBtn: 'Ekspor CSV',
+        emptyNotice: 'Belum ada catatan kontak tersimpan.',
+        noMatchNotice: 'Tidak ada catatan yang sesuai filter.',
+        validationErr: 'Nama kontak dan isi catatan tidak boleh kosong.',
+        savedToast: 'Catatan kontak disimpan.',
+        deletedToast: 'Catatan kontak dihapus.',
+        deleteConfirm: 'Hapus catatan untuk "{contact}"?',
+        tags: {
+          general: 'Umum',
+          vip: 'VIP',
+          followup: 'Follow Up',
+          pending: 'Menunggu',
+          paid: 'Lunas'
+        },
+        remindersTitle: 'Pengingat Lokal Desktop',
+        remindersDesc: 'Pengingat memicu notifikasi desktop saat aplikasi XenoWA aktif (bukan penjadwalan server otomatis).',
+        reminderTitlePlaceholder: 'Judul pengingat (mis. Follow up invoice)...',
+        reminderPhonePlaceholder: 'Nomor opsional (mis. 628123...)',
+        reminderAddBtn: 'Tambah Pengingat',
+        reminderEmpty: 'Belum ada pengingat aktif.',
+        reminderFiredBadge: 'Selesai',
+        reminderPendingBadge: 'Aktif',
+        reminderOpenChatBtn: 'Buka Chat',
+        reminderValidationErr: 'Isi judul dan waktu pengingat yang valid.',
+        reminderSavedToast: 'Pengingat lokal ditambahkan.',
+        reminderDueTitle: 'Pengingat XenoWA',
+        quickIn15m: '+15m',
+        quickIn1h: '+1j',
+        quickIn3h: '+3j',
+        quickTomorrow: 'Besok 09:00'
+      },
+      progressPill: {
+        blastLabel: 'Pesan Massal',
+        checkerLabel: 'Cek Nomor',
+        pausedLabel: 'Dijeda',
+        openBtn: 'Buka',
+        stopBtn: 'Hentikan'
+      },
+      desktop: {
+        title: 'Pengaturan Desktop & Profil',
+        minimizeToTrayTitle: 'Minimalkan ke System Tray',
+        minimizeToTrayDesc: 'Saat menutup jendela Akun 1, aplikasi tetap berjalan di latar belakang.',
+        nativeNotificationsTitle: 'Notifikasi Native Desktop',
+        nativeNotificationsDesc: 'Tampilkan notifikasi sistem untuk unduhan selesai dan info aplikasi.',
+        alwaysOnTopTitle: 'Selalu di Atas (Always on Top)',
+        alwaysOnTopDesc: 'Menjaga jendela XenoWA tetap berada di atas jendela lain.',
+        launchAtLoginTitle: 'Jalankan Otomatis Saat Login',
+        launchAtLoginDesc: 'Membuka XenoWA secara otomatis ketika komputer dinyalakan.',
+        hwAccelTitle: 'Akselerasi Perangkat Keras (GPU)',
+        hwAccelDesc: 'Matikan jika tampilan berkedip/hitam pada GPU tertentu. Berlaku setelah restart.',
+        zoomTitle: 'Skala Tampilan (Zoom)',
+        zoomDesc: 'Shortcut cepat: Ctrl + (+), Ctrl + (-), dan Ctrl + 0.',
+        zoomReset: 'Reset 100%',
+        spellcheckTitle: 'Bahasa Koreksi Ejaan',
+        spellcheckDesc: 'Digunakan oleh menu klik kanan saat mengetik di WhatsApp Web.',
+        profilesTitle: 'Manajemen Profil Akun',
+        profilesDesc: 'Tambah (maks. 6), ubah nama, atau hapus profil tambahan. Perubahan tersinkron ke judul & menu tray.',
+        addProfilePlaceholder: 'Nama profil baru...',
+        addProfileBtn: 'Tambah Akun',
+        addProfileSuccess: 'Profil baru ditambahkan.',
+        addProfileMaxErr: 'Batas maksimal 6 profil telah tercapai.',
+        removeBtn: 'Hapus',
+        removeConfirm: 'Hapus profil "{name}" dari daftar? Jendela yang terbuka akan ditutup.',
+        removedToast: 'Profil dihapus.',
+        renamePlaceholder: 'Nama akun...',
+        saveBtn: 'Simpan',
+        openBtn: 'Buka',
+        renameSaved: 'Nama profil diperbarui.',
+        openDataBtn: 'Buka Folder Data',
+        startupLabel: 'Saat Mulai',
+        resetSessionBtn: 'Reset Sesi',
+        resetSessionConfirm: 'Reset sesi login untuk "{name}"? Anda perlu scan ulang QR WhatsApp.',
+        resetSessionToast: 'Sesi profil direset.',
+        resetAllSettingsBtn: 'Reset Semua Setelan XenoWA',
+        resetAllSettingsConfirm: 'Kembalikan seluruh setelan, autotext, catatan, dan aturan XenoWA ke bawaan? Sesi login WhatsApp tidak akan terhapus.',
+        resetAllSettingsToast: 'Seluruh setelan XenoWA dikembalikan ke bawaan.',
+        shortcutsTitle: 'Shortcut Keyboard',
+        shortcutSettings: 'Ctrl + Shift + S — Buka Pengaturan XenoWA',
+        shortcutPalette: 'Ctrl + Shift + K — Command Palette Cepat',
+        shortcutLock: 'Ctrl + Shift + L — Kunci Layar PIN',
+        shortcutBlur: 'Ctrl + Shift + B — Toggle Sensor Privasi',
+        shortcutZoom: 'Ctrl + (+/-/0) — Atur Zoom Jendela',
+        diagnosticsTitle: 'Diagnostik Selector DOM',
+        diagnosticsDesc: 'Periksa langsung apakah selector WhatsApp Web yang dipakai XenoWA terdeteksi di sesi aktif ini.',
+        runDiagnosticsBtn: 'Jalankan Diagnostik',
+        copyDiagnosticsBtn: 'Salin Laporan',
+        diagOk: 'OK',
+        diagMissing: 'Tidak terlihat',
+        diagCopied: 'Laporan diagnostik disalin.',
+        aboutTitle: 'Informasi Aplikasi',
+        versionLabel: 'Versi XenoWA',
+        electronLabel: 'Electron',
+        chromeLabel: 'Chromium',
+        nodeLabel: 'Node.js',
+        profileLabel: 'Profil Aktif',
+        restartNotice: 'Pengaturan desktop tersimpan.'
       },
       backup: {
-        title: 'Pencadangan dan Sinkronisasi Setelan',
-        desc: 'Cadangkan seluruh konfigurasi, template autotext, dan aturan auto-reply ke file JSON untuk dipindahkan atau disimpan.',
-        backupBtn: 'Cadangkan Setelan (JSON)',
-        restoreBtn: 'Pulihkan Setelan',
-        backupToast: 'File cadangan JSON berhasil diunduh.',
-        restoreToast: 'Setelan berhasil dipulihkan.'
+        title: 'Pencadangan dan Pemulihan Setelan',
+        desc: 'Simpan atau pulihkan setelan, autotext, catatan kontak, dan aturan auto-reply dalam format JSON tervalidasi.',
+        backupBtn: 'Cadangkan (JSON)',
+        restoreBtn: 'Pulihkan (Ganti Semua)',
+        mergeBtn: 'Gabungkan Cadangan',
+        backupToast: 'Berkas cadangan JSON berhasil diunduh.',
+        restoreToast: 'Setelan berhasil dipulihkan dan divalidasi.',
+        mergeToast: 'Cadangan berhasil digabungkan ke data saat ini.',
+        restoreError: 'Berkas JSON cadangan tidak valid atau rusak.'
       },
       storage: {
-        title: 'Pembersih Cache dan Penyimpanan',
-        desc: 'Kosongkan cache media dan temporary file aplikasi tanpa menghapus sesi login akun WhatsApp Anda.',
+        title: 'Pembersih Cache',
+        desc: 'Kosongkan cache media dan shader tanpa menghapus sesi login WhatsApp Anda.',
         clearBtn: 'Bersihkan Cache Sekarang',
-        clearToast: 'Cache aplikasi berhasil dibersihkan.'
+        clearing: 'Membersihkan...',
+        clearToast: 'Cache aplikasi berhasil dibersihkan.',
+        clearError: 'Gagal membersihkan cache.'
       },
-
       lock: {
         title: 'XenoWA Terkunci',
         subtitle: 'Masukkan 4 digit PIN keamanan',
-        error: 'PIN salah. Silakan coba lagi.'
+        error: 'PIN salah. Sisa percobaan: {left}.',
+        lockedOut: 'Terlalu banyak percobaan salah. Tunggu {sec} detik.',
+        clearKey: 'C',
+        okKey: 'OK'
       },
       vo: {
-        replayBtn: 'Buka Media Sekali Lihat',
-        modalTitle: 'Media Sekali Lihat',
+        replayBtn: 'Media Sekali Lihat',
+        modalTitle: 'Pratinjau Media Sekali Lihat',
         saveBtn: 'Unduh Media',
         closeBtn: 'Tutup',
-        loadingNotice: 'Memuat berkas media...'
+        unavailableNotice: 'Media view-once tidak tersedia di DOM saat ini (belum dimuat atau sudah dibatasi server WhatsApp).'
+      },
+      story: {
+        downloadBtnTitle: 'Unduh Status',
+        downloadStarted: 'Mengunduh media status...',
+        downloadError: 'Gagal mengunduh media status (URL tidak tersedia atau diblokir).'
+      },
+      voiceNote: {
+        downloadTitle: 'Unduh Voice Note',
+        speedTitle: 'Ubah kecepatan putar Voice Note',
+        downloadError: 'Sumber audio voice note tidak ditemukan.'
+      },
+      codeBlock: {
+        copy: 'Salin',
+        copied: 'Disalin'
+      },
+      download: {
+        completed: 'Unduhan selesai',
+        failed: 'Unduhan gagal',
+        showInFolder: 'Buka Folder'
       },
       profiles: {
         switchTitle: 'Pilih Profil Akun WhatsApp',
         pillLabel: 'Akun',
-        p1: 'Akun 1 (Utama)',
-        p2: 'Akun 2 (Bisnis)',
-        p3: 'Akun 3 (Tambahan)'
+        openSettings: 'Pengaturan XenoWA',
+        commandPalette: 'Command Palette',
+        lockNow: 'Kunci Layar'
+      },
+      modal: {
+        lockTooltip: 'Kunci Layar (Ctrl+Shift+L)',
+        autoReplyOn: 'Auto-Reply Aktif',
+        autoReplyOff: 'Auto-Reply Nonaktif',
+        diagnosticsLink: 'Diagnostik'
+      },
+      commandPalette: {
+        placeholder: 'Cari tab, profil, atau aksi cepat...',
+        empty: 'Tidak ada perintah yang cocok.',
+        toggleBlur: 'Toggle Sensor Privasi',
+        openDirect: 'Buka Chat Langsung',
+        runDiagnostics: 'Jalankan Diagnostik DOM'
+      },
+      filters: {
+        all: 'Semua',
+        unread: 'Belum Dibaca',
+        groups: 'Grup',
+        personal: 'Pribadi'
       }
     },
     en: {
       title: 'XenoWA Settings',
       headerBtnTooltip: 'XenoWA Settings',
+      close: 'Close',
+      cancel: 'Cancel',
+      confirm: 'Confirm',
+      yes: 'Yes',
+      no: 'No',
       tabs: {
         general: 'Features',
         autotext: 'Autotext',
+        notes: 'Notes',
         blast: 'Bulk Sender',
         checker: 'Check Numbers',
         autoReply: 'Auto-Reply',
-        export: 'Export Contacts'
+        export: 'Export',
+        desktop: 'Desktop'
       },
       sections: {
         directChat: 'Direct Chat Without Saving Contact',
-        statusStories: 'Status and Stories Features',
         privacySecurity: 'Privacy and Security',
+        mediaTools: 'Media and Status',
         productivity: 'Productivity and Appearance',
-        backup: 'Backup and Synchronize Config',
+        backup: 'Backup and Restore Config',
         storage: 'Storage and Memory Cache'
       },
       directChat: {
-        placeholder: 'International phone number (e.g. 628123456789)',
-        button: 'Open Chat'
+        placeholder: 'Phone number (e.g. 08123456789 or 628123456789)',
+        button: 'Open Chat',
+        invalidNotice: 'Enter a valid phone number (at least 7 digits).',
+        recentTitle: 'Recent:',
+        clearRecent: 'Clear'
       },
       features: {
-        incognitoStatus: {
-          title: 'Ghost Mode Status Viewer',
-          desc: 'View statuses without notifying the creator or sending read receipts.'
+        blurContacts: {
+          title: 'Blur Contact Names & Avatars',
+          desc: 'Blurs contact names and profile pictures until hovered over.'
+        },
+        blurMessages: {
+          title: 'Blur Chat Messages',
+          desc: 'Blurs message text bubbles until hovered over.'
+        },
+        blurMedia: {
+          title: 'Blur Photos & Videos',
+          desc: 'Blurs image and video media in chats until hovered over.'
         },
         storyDownload: {
-          title: 'Status Downloader Button',
-          desc: 'Download status photos and videos directly to your computer.'
+          title: 'Status Download Button',
+          desc: 'Shows a download button when viewing a photo or video status.'
         },
         viewOnce: {
-          title: 'Unlock View Once Media',
-          desc: 'Open, replay, and save one-time photos and videos without restrictions.'
-        },
-        privacyBlur: {
-          title: 'Privacy Screen Blur',
-          desc: 'Blur chat messages, media, and contact names until hovered over.'
+          title: 'View-Once Media Detector',
+          desc: 'Shows a preview/save button when view-once media is present in the active DOM. Note: media expired or withheld by WhatsApp servers cannot be retrieved.'
         },
         quickReplies: {
-          title: 'Quick Replies Autotext',
-          desc: 'Insert message templates by typing a slash (/) in any chat box.'
+          title: 'Quick Replies Autotext (/)',
+          desc: 'Type / in the chat composer to pick a template. Supports Arrows, Tab, Enter, and Esc.'
         },
         voiceNotes: {
-          title: 'Voice Note Audio Controls',
-          desc: 'Download voice recordings and speed up playback up to 3x.'
+          title: 'Voice Note Speed & Download',
+          desc: 'Adds playback speed controls (1x - 3x) and a download button to audio players.'
         },
         chatFilters: {
           title: 'Chat Category Filter Bar',
-          desc: 'Fast filter navigation bar above chat list (All, Unread, Groups, Personal).'
+          desc: 'Quick filter bar above chat list (All, Unread, Groups, Personal) with live counts.'
         },
         syntaxHighlight: {
           title: 'Code Syntax Highlighter',
-          desc: 'Automatically color-code and format programming code blocks in chat.'
+          desc: 'Highlights code blocks inside chat messages and adds a copy button.'
+        },
+        countryCode: {
+          title: 'Default Country Code',
+          desc: 'Used to normalize phone numbers starting with 0 (e.g. 62 for Indonesia).'
+        },
+        vnSpeed: {
+          title: 'Default Voice Note Speed',
+          desc: 'Initial playback speed applied when audio players appear.'
         }
       },
       security: {
         changePin: 'Change PIN',
         lockNow: 'Lock Screen Now',
+        lockAll: 'Lock All Accounts',
         autoLockTitle: 'PIN Lock on Startup',
-        autoLockDesc: 'Automatically require PIN authentication when XenoWA is opened.',
+        autoLockDesc: 'Automatically require PIN verification when XenoWA starts.',
+        idleLockTitle: 'Auto-Lock on Idle',
+        idleLockDesc: 'Locks the screen automatically after mouse/keyboard inactivity.',
+        idleDisabled: 'Disabled',
+        idleMinutes: '{min} minutes',
         pinUpdated: 'PIN Successfully Updated',
-        pinUpdatedDesc: 'Your security PIN has been safely updated.',
+        pinUpdatedDesc: 'PIN is stored as a salted SHA-256 hash.',
         modalTitle: 'Change Security PIN',
-        modalDesc: 'Use 4 digits to secure access to your chats. Default PIN is 7777 if not changed yet.',
+        modalDesc: 'Use 4 digits. Stored as a salted SHA-256 hash. Default PIN is 7777 if unchanged.',
         currentPinLabel: 'Current PIN',
         currentPinPlaceholder: 'Enter current PIN',
         newPinLabel: 'New PIN (4 Digits)',
@@ -445,465 +1474,490 @@
       },
       autotext: {
         total: 'Total Templates',
+        searchPlaceholder: 'Search shortcut or message text...',
         addNew: 'Add Template',
         editTitle: 'Edit Template',
         addTitle: 'Add New Template',
         triggerLabel: 'Trigger Shortcut (starts with /, e.g. /info)',
         textLabel: 'Message Template Content',
+        varsHint: 'Supported variables: {date}, {time}',
         cancel: 'Cancel',
         save: 'Save',
-        reset: 'Reset to Defaults',
+        reset: 'Reset',
+        importBtn: 'Import JSON',
+        exportBtn: 'Export JSON',
         resetConfirm: 'Reset autotext list to default templates?',
-        deleteConfirm: 'Delete this autotext template?',
-        emptyNotice: 'No autotext saved. Click Add Template above to create one.',
+        deleteConfirm: 'Delete autotext template "{trigger}"?',
+        duplicateError: 'Shortcut "{trigger}" already exists.',
+        emptyNotice: 'No autotext templates saved yet.',
+        noMatchNotice: 'No templates match your search.',
         editBtn: 'Edit',
         deleteBtn: 'Delete',
         savedToast: 'Autotext Saved',
-        resetToast: 'Autotext Reset'
+        deletedToast: 'Autotext Deleted',
+        resetToast: 'Autotext Reset',
+        importedToast: '{count} templates imported.',
+        emptyTriggerErr: 'Trigger shortcut cannot be empty (e.g. /info).',
+        emptyTextErr: 'Template message content cannot be empty.'
       },
       blast: {
-        guardTitle: 'Anti-Spam Protection Active',
-        guardDesc: 'Messages are dispatched sequentially with randomized intervals for safety.',
+        guardTitle: 'Sequential Dispatch & Deduplication',
+        guardDesc: 'Duplicate numbers are removed automatically. Use reasonable random delays and follow WhatsApp policies.',
         numbersLabel: 'Recipient Numbers',
-        numbersCount: 'numbers detected',
-        numbersPlaceholder: 'Enter phone numbers (one per line or comma-separated):\n628123456789\n+628987654321',
+        importFileBtn: 'Import TXT/CSV',
+        numbersCount: '{count} unique',
+        duplicatesCount: '{dup} duplicates',
+        invalidCount: '{inv} invalid',
+        numbersPlaceholder: 'One number per line or phone,name format:\n08123456789, John Doe\n6285712345678',
         messageLabel: 'Broadcast Message',
-        messagePlaceholder: '{Hello|Hi} there! We would like to share our latest updates this week.',
-        spintaxHint: 'Word variations: {Hello|Hi|Greetings}',
-        minDelay: 'Min Delay (seconds)',
-        maxDelay: 'Max Delay (seconds)',
+        messagePlaceholder: '{Hello|Hi} {name}!\nHere is our update for this {day}.',
+        spintaxHint: 'Spintax: {Hello|Hi} | Variables: {name}, {number}, {day}, {date}, {time}',
+        previewBtn: 'Preview Message',
+        previewTitle: 'Rendered Sample',
+        minDelay: 'Min Delay (sec)',
+        maxDelay: 'Max Delay (sec)',
         statusReady: 'Status: Ready',
-        statusSending: 'Status: Sending...',
+        statusSending: 'Status: Sending',
         statusPaused: 'Status: Paused',
         statusStopped: 'Status: Stopped',
         statusFinished: 'Status: Finished',
+        statSent: 'Sent',
+        statFailed: 'Failed',
+        statRemaining: 'Left',
         startBtn: 'Start Sending',
         pauseBtn: 'Pause',
         resumeBtn: 'Resume',
         stopBtn: 'Stop',
+        clearLogBtn: 'Clear Log',
+        exportReportBtn: 'Download CSV Report',
         stopConfirm: 'Stop the bulk message process?',
         readyLog: 'System ready for dispatch.',
-        startLog: 'Starting dispatch to {count} recipients...',
+        startLog: 'Starting dispatch to {count} unique recipients...',
         sentLog: '[{current}/{total}] Sent to +{phone}',
         failLog: '[{current}/{total}] Failed to +{phone}: {error}',
-        delayLog: 'Safe delay: waiting {sec} seconds...',
+        delayLog: 'Waiting {sec} seconds...',
         abortLog: 'Dispatch stopped by user.',
-        emptyNumbersAlert: 'Please enter recipient phone numbers first.',
-        emptyMessageAlert: 'Please enter broadcast message content before starting.'
+        finishLog: 'Finished. Sent: {sent}, Failed: {failed}.',
+        emptyNumbersAlert: 'Enter at least one valid phone number.',
+        emptyMessageAlert: 'Broadcast message cannot be empty.',
+        errNotRegistered: 'Number not registered on WhatsApp',
+        errInputTimeout: 'Chat input box timed out',
+        errNavigationWarning: 'Navigating directly to a WhatsApp URL may reload the page. Open chats manually if a reload occurs.',
+        presetsLabel: 'Message Presets',
+        presetNamePlaceholder: 'Preset name...',
+        savePresetBtn: 'Save Preset',
+        loadPresetPlaceholder: 'Load saved preset...',
+        deletePresetBtn: 'Delete Preset',
+        presetSavedToast: 'Broadcast preset saved.',
+        presetDeletedToast: 'Broadcast preset deleted.',
+        presetEmptyErr: 'Enter both a preset name and message first.',
+        alreadyRunningToast: 'A broadcast job is already running.'
       },
       checker: {
-        title: 'Bulk WhatsApp Number Validator',
-        desc: 'Verify if phone numbers are registered on WhatsApp before broadcasting.',
-        inputLabel: 'Phone Numbers to Verify',
-        inputPlaceholder: 'Enter phone numbers (one per line):\n628123456789\n+628987654321',
-        inputCount: 'numbers detected',
-        delayLabel: 'Check Interval (seconds)',
-        startBtn: 'Start Verification',
+        title: 'WhatsApp Number Checker',
+        desc: 'Honestly classifies results into Valid, Unregistered, and Timeout/Unknown.',
+        inputLabel: 'Numbers to Verify',
+        importFileBtn: 'Import TXT/CSV',
+        inputPlaceholder: 'One number per line:\n08123456789\n6281298765432',
+        delayLabel: 'Check Interval (sec)',
+        startBtn: 'Start Check',
         pauseBtn: 'Pause',
         resumeBtn: 'Resume',
         stopBtn: 'Stop',
         statusReady: 'Status: Ready',
-        statusChecking: 'Status: Verifying Numbers...',
+        statusChecking: 'Status: Checking',
         statusPaused: 'Status: Paused',
         statusStopped: 'Status: Stopped',
-        statusFinished: 'Status: Verification Finished',
-        validLabel: 'Valid Numbers (Registered)',
-        invalidLabel: 'Invalid Numbers (Unregistered)',
-        copyValidBtn: 'Copy Valid Numbers',
-        sendToBlastBtn: 'Transfer to Bulk Sender',
-        emptyAlert: 'Please enter phone numbers to check.',
-        copiedToast: 'Valid numbers copied to clipboard.',
-        sentToBlastToast: '{count} valid numbers transferred to Bulk Sender tab.'
+        statusFinished: 'Status: Finished',
+        validLabel: 'Registered (Valid)',
+        invalidLabel: 'Not Registered',
+        unknownLabel: 'Timeout / Unknown',
+        copyValidBtn: 'Copy Valid',
+        copyInvalidBtn: 'Copy Invalid',
+        exportCsvBtn: 'Export CSV',
+        sendToBlastBtn: 'To Bulk Sender',
+        emptyAlert: 'Enter at least one valid phone number.',
+        copiedToast: '{count} numbers copied to clipboard.',
+        sentToBlastToast: '{count} valid numbers transferred to Bulk Sender.',
+        startLog: 'Checking {count} unique numbers...',
+        stopLog: 'Verification stopped by user.',
+        validLog: '[{current}/{total}] +{phone} - Registered (Valid)',
+        invalidLog: '[{current}/{total}] +{phone} - Not Registered',
+        unknownLog: '[{current}/{total}] +{phone} - Timeout / Unknown'
       },
       autoReply: {
         title: 'Keyword Auto-Responder',
-        desc: 'Automatically reply to incoming messages matching keyword rules locally.',
+        desc: 'Automatically replies to new incoming messages in the active chat based on keyword rules. Ignores chat history and pauses during Bulk Sender/Checker runs.',
         enableSwitch: 'Enable Auto-Responder',
-        cooldownLabel: 'Anti-Spam Cooldown per Contact (Minutes)',
-        cooldownDesc: 'Identical automated replies will not be sent to the same sender within this window.',
-        addNewTitle: 'Add New Auto-Reply Rule',
-        keywordLabel: 'Trigger Keyword',
-        keywordPlaceholder: 'e.g. price, address, info',
+        ignoreGroupsTitle: 'Ignore Group Chats',
+        ignoreGroupsDesc: 'Only auto-reply in personal chats to avoid spamming groups.',
+        cooldownLabel: 'Cooldown per Contact (Minutes)',
+        cooldownDesc: 'The same rule will not fire again for the same contact within this window.',
+        addNewTitle: 'Add / Edit Reply Rule',
+        keywordLabel: 'Keywords (comma-separated for multiple)',
+        keywordPlaceholder: 'e.g. price, catalog, address',
         matchTypeLabel: 'Match Type',
-        matchContains: 'Contains Keyword',
+        matchContains: 'Contains',
         matchExact: 'Exact Match',
-        replyTextLabel: 'Automated Response Message',
-        replyPlaceholder: 'Type response message to be sent automatically...',
+        matchStartsWith: 'Starts With',
+        matchWord: 'Whole Word',
+        replyTextLabel: 'Automated Reply Text',
+        replyPlaceholder: 'Type automated response...',
         saveRuleBtn: 'Save Rule',
-        activeRulesTitle: 'Active Auto-Reply Rules',
-        emptyNotice: 'No auto-reply rules configured yet. Add a new rule above.',
+        activeRulesTitle: 'Active Rules',
+        testTitle: 'Rule Simulator (No Message Sent)',
+        testPlaceholder: 'Type a sample incoming message to test...',
+        testBtn: 'Test',
+        testNoMatch: 'No active rule matched.',
+        testMatched: 'Matched "{keyword}" ({type}) → "{reply}"',
+        emptyNotice: 'No auto-reply rules configured yet.',
+        deleteConfirm: 'Delete auto-reply rule "{keyword}"?',
         toastSaved: 'Auto-reply rule saved.',
         toastDeleted: 'Auto-reply rule deleted.',
-        toastSent: 'Auto-reply dispatched for keyword: '
+        toastSent: 'Auto-reply sent for keyword: ',
+        validationErr: 'Keyword and reply text cannot be empty.',
+        hitsLabel: '{count}× triggered',
+        skipDraftToast: 'Auto-reply skipped to protect your unsent draft.'
       },
       export: {
-        groupTitle: 'WhatsApp Group Members Exporter',
-        groupDesc: 'Extract all member phone numbers and names from the open group chat.',
+        groupTitle: 'Export Active Group Members',
+        groupDesc: 'Extracts visible member names and phone numbers from the open group info drawer.',
         fetchGroupBtn: 'Fetch Active Group Members',
-        chatTitle: 'Chat Contacts Exporter',
-        chatDesc: 'Extract phone numbers from currently loaded active conversations.',
+        fetchGroupLoading: 'Extracting members...',
+        chatTitle: 'Export Chat List Contacts',
+        chatDesc: 'Extracts phone numbers from chat items currently loaded in the sidebar.',
         fetchChatsBtn: 'Fetch Chat List Contacts',
+        fetchChatsLoading: 'Extracting contacts...',
+        resultsTitle: 'Extracted Contacts',
+        countLabel: '{count} Contacts',
+        searchPlaceholder: 'Filter name or number...',
         tableColName: 'Name / Contact',
         tableColPhone: 'Phone Number',
         tableColRole: 'Role',
-        downloadCsvBtn: 'Download CSV (Excel)',
-        downloadTxtBtn: 'Download TXT (Numbers Only)',
-        sendToBlastBtn: 'Transfer to Bulk Sender',
-        sendToCheckerBtn: 'Transfer to Number Checker',
-        noGroupOpenAlert: 'Please open a WhatsApp group conversation first.',
-        noMembersFound: 'No group participants found. Ensure the group chat is currently open.',
-        membersFoundToast: '{count} contacts extracted successfully.',
-        transferredToast: '{count} numbers transferred to {tab} tab.'
+        roleMember: 'Member',
+        roleAdmin: 'Admin',
+        roleContact: 'Contact',
+        unnamed: 'Unnamed',
+        downloadCsvBtn: 'CSV (Excel)',
+        downloadTxtBtn: 'TXT',
+        downloadVcfBtn: 'vCard (.vcf)',
+        copyBtn: 'Copy Numbers',
+        sendToBlastBtn: 'To Bulk Sender',
+        sendToCheckerBtn: 'To Checker',
+        noGroupOpenAlert: 'Open a WhatsApp group chat first.',
+        noMembersFound: 'No participant phone numbers found. Make sure the Group Info drawer is open and loaded.',
+        noChatsFound: 'No phone numbers detected in the chat panel.',
+        membersFoundToast: '{count} contacts extracted.',
+        transferredToast: '{count} numbers transferred to {tab} tab.',
+        copiedToast: '{count} numbers copied to clipboard.',
+        fetchErrorPrefix: 'Extraction failed: '
+      },
+      notes: {
+        title: 'Local Contact Notes',
+        desc: 'Store short follow-up notes, context, or customer tags locally on this device.',
+        total: 'Total Notes',
+        searchPlaceholder: 'Search contact name, phone, or note text...',
+        filterAll: 'All Tags',
+        useActiveChatBtn: 'Use Active Chat',
+        noActiveChatToast: 'Open a chat first.',
+        contactLabel: 'Contact / Group Name',
+        contactPlaceholder: 'e.g. John Doe',
+        phoneLabel: 'Phone (Optional)',
+        phonePlaceholder: 'e.g. 628123456789',
+        tagLabel: 'Tag',
+        noteLabel: 'Note',
+        notePlaceholder: 'Write follow-up notes, preferences, or quick context...',
+        saveBtn: 'Save Note',
+        exportCsvBtn: 'Export CSV',
+        emptyNotice: 'No contact notes saved yet.',
+        noMatchNotice: 'No notes match your filter.',
+        validationErr: 'Contact name and note text cannot be empty.',
+        savedToast: 'Contact note saved.',
+        deletedToast: 'Contact note deleted.',
+        deleteConfirm: 'Delete note for "{contact}"?',
+        tags: {
+          general: 'General',
+          vip: 'VIP',
+          followup: 'Follow Up',
+          pending: 'Pending',
+          paid: 'Paid'
+        },
+        remindersTitle: 'Local Desktop Reminders',
+        remindersDesc: 'Reminders trigger desktop notifications while XenoWA is running (not server-side auto-sending).',
+        reminderTitlePlaceholder: 'Reminder title (e.g. Follow up invoice)...',
+        reminderPhonePlaceholder: 'Optional phone (e.g. 628123...)',
+        reminderAddBtn: 'Add Reminder',
+        reminderEmpty: 'No reminders scheduled.',
+        reminderFiredBadge: 'Done',
+        reminderPendingBadge: 'Active',
+        reminderOpenChatBtn: 'Open Chat',
+        reminderValidationErr: 'Enter a valid title and date/time.',
+        reminderSavedToast: 'Local reminder added.',
+        reminderDueTitle: 'XenoWA Reminder',
+        quickIn15m: '+15m',
+        quickIn1h: '+1h',
+        quickIn3h: '+3h',
+        quickTomorrow: 'Tomorrow 09:00'
+      },
+      progressPill: {
+        blastLabel: 'Bulk Sender',
+        checkerLabel: 'Check Numbers',
+        pausedLabel: 'Paused',
+        openBtn: 'Open',
+        stopBtn: 'Stop'
+      },
+      desktop: {
+        title: 'Desktop & Profile Settings',
+        minimizeToTrayTitle: 'Minimize to System Tray',
+        minimizeToTrayDesc: 'When closing Account 1 window, keep running in the background.',
+        nativeNotificationsTitle: 'Native Desktop Notifications',
+        nativeNotificationsDesc: 'Show system notifications for finished downloads and app status.',
+        alwaysOnTopTitle: 'Always on Top',
+        alwaysOnTopDesc: 'Keep XenoWA windows pinned above other applications.',
+        launchAtLoginTitle: 'Launch at System Login',
+        launchAtLoginDesc: 'Automatically start XenoWA when signing in to your computer.',
+        hwAccelTitle: 'Hardware Acceleration (GPU)',
+        hwAccelDesc: 'Disable if flickering/black screens occur on specific GPUs. Applies after restart.',
+        zoomTitle: 'Display Scale (Zoom)',
+        zoomDesc: 'Shortcuts: Ctrl + (+), Ctrl + (-), and Ctrl + 0.',
+        zoomReset: 'Reset 100%',
+        spellcheckTitle: 'Spellcheck Languages',
+        spellcheckDesc: 'Used by the native right-click context menu while typing.',
+        profilesTitle: 'Account Profile Management',
+        profilesDesc: 'Add (max 6), rename, or remove extra profiles. Changes sync immediately to title & tray menu.',
+        addProfilePlaceholder: 'New profile name...',
+        addProfileBtn: 'Add Account',
+        addProfileSuccess: 'New profile added.',
+        addProfileMaxErr: 'Maximum limit of 6 profiles reached.',
+        removeBtn: 'Remove',
+        removeConfirm: 'Remove profile "{name}"? Its open window will be closed.',
+        removedToast: 'Profile removed.',
+        renamePlaceholder: 'Account name...',
+        saveBtn: 'Save',
+        openBtn: 'Open',
+        renameSaved: 'Profile name updated.',
+        openDataBtn: 'Open Data Folder',
+        startupLabel: 'On Startup',
+        resetSessionBtn: 'Reset Session',
+        resetSessionConfirm: 'Reset login session for "{name}"? You will need to re-scan the WhatsApp QR code.',
+        resetSessionToast: 'Profile session reset.',
+        resetAllSettingsBtn: 'Reset All XenoWA Settings',
+        resetAllSettingsConfirm: 'Reset all XenoWA settings, autotext, notes, and rules to defaults? Your WhatsApp login session stays intact.',
+        resetAllSettingsToast: 'All XenoWA settings reset to defaults.',
+        shortcutsTitle: 'Keyboard Shortcuts',
+        shortcutSettings: 'Ctrl + Shift + S — Open XenoWA Settings',
+        shortcutPalette: 'Ctrl + Shift + K — Quick Command Palette',
+        shortcutLock: 'Ctrl + Shift + L — Lock Screen PIN',
+        shortcutBlur: 'Ctrl + Shift + B — Toggle Privacy Blur',
+        shortcutZoom: 'Ctrl + (+/-/0) — Adjust Window Zoom',
+        diagnosticsTitle: 'DOM Selector Diagnostics',
+        diagnosticsDesc: 'Inspect in real time whether WhatsApp Web selectors used by XenoWA are visible in the current session.',
+        runDiagnosticsBtn: 'Run Diagnostics',
+        copyDiagnosticsBtn: 'Copy Report',
+        diagOk: 'OK',
+        diagMissing: 'Not visible',
+        diagCopied: 'Diagnostics report copied.',
+        aboutTitle: 'Application Information',
+        versionLabel: 'XenoWA Version',
+        electronLabel: 'Electron',
+        chromeLabel: 'Chromium',
+        nodeLabel: 'Node.js',
+        profileLabel: 'Active Profile',
+        restartNotice: 'Desktop settings saved.'
       },
       backup: {
-        title: 'Backup and Synchronize Settings',
-        desc: 'Export all your configuration, autotext templates, and auto-reply rules to a JSON file to transfer or keep safe.',
-        backupBtn: 'Backup Config (JSON)',
-        restoreBtn: 'Restore Config',
-        backupToast: 'JSON backup file downloaded successfully.',
-        restoreToast: 'Settings restored successfully.'
+        title: 'Backup and Restore Settings',
+        desc: 'Export or import settings, autotext, contact notes, and auto-reply rules as validated JSON.',
+        backupBtn: 'Backup (JSON)',
+        restoreBtn: 'Restore (Replace All)',
+        mergeBtn: 'Merge Backup',
+        backupToast: 'JSON backup file downloaded.',
+        restoreToast: 'Settings restored and validated.',
+        mergeToast: 'Backup merged into existing data.',
+        restoreError: 'Invalid or corrupted JSON backup file.'
       },
       storage: {
-        title: 'Cache and Storage Cleaner',
-        desc: 'Purge media cache and temporary app storage without logging you out of WhatsApp.',
+        title: 'Cache Cleaner',
+        desc: 'Clear media and shader caches without signing out of WhatsApp.',
         clearBtn: 'Clear Cache Now',
-        clearToast: 'Application cache purged successfully.'
+        clearing: 'Clearing...',
+        clearToast: 'Application cache cleared.',
+        clearError: 'Failed to clear cache.'
       },
-
       lock: {
         title: 'XenoWA Locked',
         subtitle: 'Enter 4-digit security PIN',
-        error: 'Incorrect PIN. Please try again.'
+        error: 'Incorrect PIN. Attempts left: {left}.',
+        lockedOut: 'Too many failed attempts. Wait {sec} seconds.',
+        clearKey: 'C',
+        okKey: 'OK'
       },
       vo: {
         replayBtn: 'View Once Media',
-        modalTitle: 'View Once Media',
+        modalTitle: 'View Once Preview',
         saveBtn: 'Download Media',
         closeBtn: 'Close',
-        loadingNotice: 'Loading media file...'
+        unavailableNotice: 'View-once media is not currently available in the DOM (not loaded yet or restricted by WhatsApp servers).'
+      },
+      story: {
+        downloadBtnTitle: 'Download Status',
+        downloadStarted: 'Downloading status media...',
+        downloadError: 'Failed to download status media (URL unavailable or blocked).'
+      },
+      voiceNote: {
+        downloadTitle: 'Download Voice Note',
+        speedTitle: 'Change Voice Note playback speed',
+        downloadError: 'Voice note audio source not found.'
+      },
+      codeBlock: {
+        copy: 'Copy',
+        copied: 'Copied'
+      },
+      download: {
+        completed: 'Download completed',
+        failed: 'Download failed',
+        showInFolder: 'Show Folder'
       },
       profiles: {
         switchTitle: 'Select WhatsApp Account Profile',
         pillLabel: 'Account',
-        p1: 'Account 1 (Primary)',
-        p2: 'Account 2 (Business)',
-        p3: 'Account 3 (Extra)'
+        openSettings: 'XenoWA Settings',
+        commandPalette: 'Command Palette',
+        lockNow: 'Lock Screen'
+      },
+      modal: {
+        lockTooltip: 'Lock Screen (Ctrl+Shift+L)',
+        autoReplyOn: 'Auto-Reply On',
+        autoReplyOff: 'Auto-Reply Off',
+        diagnosticsLink: 'Diagnostics'
+      },
+      commandPalette: {
+        placeholder: 'Search tabs, profiles, or quick actions...',
+        empty: 'No matching commands.',
+        toggleBlur: 'Toggle Privacy Blur',
+        openDirect: 'Open Direct Chat',
+        runDiagnostics: 'Run DOM Diagnostics'
+      },
+      filters: {
+        all: 'All',
+        unread: 'Unread',
+        groups: 'Groups',
+        personal: 'Personal'
       }
     }
   };
+
+
+  // --- Module: 03-state-and-ui-helpers.js ---
+  // ========================================================
+  // State, Theme Sync, Toast & Styled Dialog Helpers
+  // ========================================================
+  const STATE_KEY = 'xenowa_settings';
+  const LANG_KEY = 'xenowa_language';
+
+  const BOOTSTRAP = window.__XENOWA_BOOTSTRAP || {};
+  const LOGO_SRC = BOOTSTRAP.logoDataUrl || '';
+
+  let currentProfiles = Array.isArray(BOOTSTRAP.profiles) && BOOTSTRAP.profiles.length > 0
+    ? BOOTSTRAP.profiles
+    : [
+        { id: '1', name: 'Akun 1 (Utama)' },
+        { id: '2', name: 'Akun 2 (Bisnis)' },
+        { id: '3', name: 'Akun 3 (Tambahan)' }
+      ];
+
+  let currentLang = (() => {
+    try {
+      const saved = localStorage.getItem(LANG_KEY);
+      return saved === 'en' ? 'en' : 'id';
+    } catch {
+      return 'id';
+    }
+  })();
+
+  let settings = loadSettings();
+  let isLocked = false;
+  let activeChatFilter = 'all';
+
+  // Engine runtime state (re-attachable across modal open/close)
+  let isBlastRunning = false;
+  let isBlastPaused = false;
+  let shouldAbortBlast = false;
+  let lastBlastReport = [];
+  let blastJobState = {
+    sent: 0,
+    failed: 0,
+    done: 0,
+    total: 0,
+    statusText: '',
+    logs: [],
+    numbersText: '',
+    messageText: ''
+  };
+
+  let isCheckerRunning = false;
+  let isCheckerPaused = false;
+  let shouldAbortChecker = false;
+  let validNumbersList = [];
+  let invalidNumbersList = [];
+  let unknownNumbersList = [];
+  let checkerJobState = {
+    done: 0,
+    total: 0,
+    statusText: '',
+    logs: [],
+    inputText: ''
+  };
+
+  // Active DOM refresh callback for floating progress pill on modal close
+  let activePillRefresher = null;
+
+  let exportedContactsList = [];
+  let activeExportSearch = '';
+
+  let autoReplyCooldownMap = new Map();
+  let lastActiveChatTitle = '';
+  let chatSwitchGraceUntil = 0;
+  let lastAppliedFavicon = false;
+  let currentZoomFactor = Number(BOOTSTRAP.zoomFactor) || 1.0;
+
+  function getActiveProfileId() {
+    return String(window.__XENOWA_PROFILE_ID || BOOTSTRAP.profileId || '1');
+  }
+
+  function getProfileName(profileId) {
+    const id = String(profileId || getActiveProfileId());
+    const found = currentProfiles.find((p) => String(p.id) === id);
+    return found ? found.name : `Akun ${id}`;
+  }
 
   function getI18n() {
     return I18N[currentLang] || I18N.id;
   }
 
-  function setLanguage(lang) {
-    if (lang !== 'id' && lang !== 'en') return;
-    if (currentLang === lang) return;
-
-    currentLang = lang;
-    localStorage.setItem(LANG_KEY, lang);
-    const t = getI18n();
-
-    // 1. In-place modal text update (smooth, zero flicker, preserves scroll & inputs)
-    const existingModal = document.getElementById('xenowaSettingsModal');
-    if (existingModal) {
-      updateModalLanguage(existingModal);
-    }
-
-    // 2. Synchronize Chat Filters Bar outside modal
-    const filtersBar = document.getElementById('xenowaChatFiltersBar');
-    if (filtersBar) {
-      const filterLabels = {
-        all: currentLang === 'id' ? 'Semua' : 'All',
-        unread: currentLang === 'id' ? 'Belum Dibaca' : 'Unread',
-        groups: currentLang === 'id' ? 'Grup' : 'Groups',
-        personal: currentLang === 'id' ? 'Pribadi' : 'Personal'
-      };
-      filtersBar.querySelectorAll('.rk-filter-pill-btn').forEach(btn => {
-        const id = btn.dataset.filter;
-        if (filterLabels[id]) btn.textContent = filterLabels[id];
-      });
-    }
-
-    // 3. Synchronize Profile Badge & Menu
-    const profilePill = document.getElementById('xenowaProfilePill');
-    if (profilePill) {
-      const pId = window.__XENOWA_PROFILE_ID || '1';
-      profilePill.title = t.profiles.switchTitle;
-      const span = profilePill.querySelector('span');
-      if (span) span.textContent = `${t.profiles.pillLabel} ${pId}`;
-    }
-
-    const profileMenu = document.getElementById('xenowaProfileMenu');
-    if (profileMenu) {
-      const p1 = profileMenu.querySelector('[data-profile="1"]');
-      if (p1) p1.textContent = t.profiles.p1;
-      const p2 = profileMenu.querySelector('[data-profile="2"]');
-      if (p2) p2.textContent = t.profiles.p2;
-      const p3 = profileMenu.querySelector('[data-profile="3"]');
-      if (p3) p3.textContent = t.profiles.p3;
-    }
-
-    // 4. Synchronize Header Button Tooltip
-    const headerBtn = document.getElementById('xenowaHeaderBtn');
-    if (headerBtn) {
-      headerBtn.setAttribute('title', t.headerBtnTooltip);
-      headerBtn.setAttribute('aria-label', t.headerBtnTooltip);
-    }
-
-    // 5. Synchronize Document / Window Title
-    rebrandWhatsAppUI();
-  }
-
-  // ========================================================
-  // In-Place Smooth Modal Language Updater
-  // ========================================================
-  function updateModalLanguage(backdrop) {
-    const t = getI18n();
-
-    // Language toggle pills
-    backdrop.querySelectorAll('.xenowa-lang-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.lang === currentLang);
-    });
-
-    // Modal title
-    const modalTitleEl = backdrop.querySelector('.rk-modal-title span');
-    if (modalTitleEl) modalTitleEl.textContent = t.title;
-
-    // Tabs
-    const tabMap = {
-      featuresTab: t.tabs.general,
-      autotextTab: t.tabs.autotext,
-      blastTab: t.tabs.blast,
-      checkerTab: t.tabs.checker,
-      autoReplyTab: t.tabs.autoReply,
-      exportTab: t.tabs.export
-    };
-    backdrop.querySelectorAll('.rk-tab-button').forEach(btn => {
-      if (tabMap[btn.dataset.tab]) btn.textContent = tabMap[btn.dataset.tab];
-    });
-
-    // Group titles
-    const setGroupText = (id, text) => {
-      const el = backdrop.querySelector('#' + id);
-      if (el) el.textContent = text;
-    };
-    setGroupText('rkDirectChatGroupTitle', t.sections.directChat);
-    setGroupText('rkStatusStoriesGroupTitle', t.sections.statusStories);
-    setGroupText('rkPrivacySecurityGroupTitle', t.sections.privacySecurity);
-    setGroupText('rkProductivityGroupTitle', t.sections.productivity);
-    setGroupText('rkBackupGroupTitle', t.sections.backup);
-    setGroupText('rkStorageGroupTitle', t.sections.storage);
-
-    // Direct chat
-    const directInput = backdrop.querySelector('#rkDirectPhoneInput');
-    if (directInput) directInput.placeholder = t.directChat.placeholder;
-    const directBtn = backdrop.querySelector('#rkStartDirectChatBtn');
-    if (directBtn) directBtn.textContent = t.directChat.button;
-
-    // Features items (name & desc)
-    const setSettingInfo = (nameId, descId, nameText, descText) => {
-      const n = backdrop.querySelector('#' + nameId);
-      if (n) n.textContent = nameText;
-      const d = backdrop.querySelector('#' + descId);
-      if (d) d.textContent = descText;
-    };
-    setSettingInfo('rkIncognitoStatusName', 'rkIncognitoStatusDesc', t.features.incognitoStatus.title, t.features.incognitoStatus.desc);
-    setSettingInfo('rkStoryDownloadName', 'rkStoryDownloadDesc', t.features.storyDownload.title, t.features.storyDownload.desc);
-    setSettingInfo('rkViewOnceName', 'rkViewOnceDesc', t.features.viewOnce.title, t.features.viewOnce.desc);
-    setSettingInfo('rkPrivacyBlurName', 'rkPrivacyBlurDesc', t.features.privacyBlur.title, t.features.privacyBlur.desc);
-    setSettingInfo('rkPinLockName', 'rkPinLockDesc', t.security.autoLockTitle, t.security.autoLockDesc);
-    setSettingInfo('rkQuickRepliesName', 'rkQuickRepliesDesc', t.features.quickReplies.title, t.features.quickReplies.desc);
-    setSettingInfo('rkVoiceNotesName', 'rkVoiceNotesDesc', t.features.voiceNotes.title, t.features.voiceNotes.desc);
-    setSettingInfo('rkChatFiltersName', 'rkChatFiltersDesc', t.features.chatFilters.title, t.features.chatFilters.desc);
-    setSettingInfo('rkSyntaxHighlightName', 'rkSyntaxHighlightDesc', t.features.syntaxHighlight.title, t.features.syntaxHighlight.desc);
-
-    // PIN buttons
-    const pinBtn = backdrop.querySelector('#rkConfigurePinBtn');
-    if (pinBtn) pinBtn.textContent = t.security.changePin;
-    const lockNowBtn = backdrop.querySelector('#rkLockNowBtn');
-    if (lockNowBtn) lockNowBtn.textContent = t.security.lockNow;
-
-    // Backup & Storage
-    const backupDesc = backdrop.querySelector('#rkBackupDesc');
-    if (backupDesc) backupDesc.textContent = t.backup.desc;
-    const backupBtn = backdrop.querySelector('#rkBackupSettingsBtn');
-    if (backupBtn) backupBtn.textContent = t.backup.backupBtn;
-    const restoreBtn = backdrop.querySelector('#rkRestoreSettingsBtn');
-    if (restoreBtn) restoreBtn.textContent = t.backup.restoreBtn;
-
-    const storageDesc = backdrop.querySelector('#rkStorageDesc');
-    if (storageDesc) storageDesc.textContent = t.storage.desc;
-    const clearCacheBtn = backdrop.querySelector('#rkClearCacheBtn');
-    if (clearCacheBtn) clearCacheBtn.textContent = t.storage.clearBtn;
-
-    // Autotext Tab
-    const autotextCountLabel = backdrop.querySelector('#rkAutotextCountLabel');
-    if (autotextCountLabel) autotextCountLabel.textContent = `${t.autotext.total}: `;
-    const resetAutotextBtn = backdrop.querySelector('#rkResetAutotextBtn');
-    if (resetAutotextBtn) resetAutotextBtn.textContent = t.autotext.reset;
-    const addNewAutotextBtn = backdrop.querySelector('#rkAddNewAutotextBtn');
-    if (addNewAutotextBtn) addNewAutotextBtn.textContent = t.autotext.addNew;
-    const formTitle = backdrop.querySelector('#rkFormTitle');
-    if (formTitle) formTitle.textContent = t.autotext.addTitle;
-    const triggerLabel = backdrop.querySelector('#rkTriggerLabel');
-    if (triggerLabel) triggerLabel.textContent = t.autotext.triggerLabel;
-    const textLabel = backdrop.querySelector('#rkTextLabel');
-    if (textLabel) textLabel.textContent = t.autotext.textLabel;
-    const cancelAutotextBtn = backdrop.querySelector('#rkCancelAutotextBtn');
-    if (cancelAutotextBtn) cancelAutotextBtn.textContent = t.autotext.cancel;
-    const saveAutotextBtn = backdrop.querySelector('#rkSaveAutotextBtn');
-    if (saveAutotextBtn) saveAutotextBtn.textContent = t.autotext.save;
-    backdrop.querySelectorAll('.edit-btn').forEach(b => b.title = t.autotext.editBtn);
-    backdrop.querySelectorAll('.delete-btn').forEach(b => b.title = t.autotext.deleteBtn);
-
-    // Bulk Blast Tab
-    const blastGuardTitle = backdrop.querySelector('#blastTab .rk-blast-banner-title');
-    if (blastGuardTitle) blastGuardTitle.textContent = t.blast.guardTitle;
-    const blastGuardDesc = backdrop.querySelector('#blastTab .rk-blast-banner-desc');
-    if (blastGuardDesc) blastGuardDesc.textContent = t.blast.guardDesc;
-    const blastNumbersLabel = backdrop.querySelector('#rkBlastNumbersLabel');
-    if (blastNumbersLabel) blastNumbersLabel.textContent = t.blast.numbersLabel;
-    const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
-    if (blastNumbers) blastNumbers.placeholder = t.blast.numbersPlaceholder;
-    const blastMessageLabel = backdrop.querySelector('#rkBlastMessageLabel');
-    if (blastMessageLabel) blastMessageLabel.textContent = t.blast.messageLabel;
-    const blastMessage = backdrop.querySelector('#rkBlastMessage');
-    if (blastMessage) blastMessage.placeholder = t.blast.messagePlaceholder;
-    const blastMinDelayLabel = backdrop.querySelector('#rkBlastMinDelayLabel');
-    if (blastMinDelayLabel) blastMinDelayLabel.textContent = t.blast.minDelay;
-    const blastMaxDelayLabel = backdrop.querySelector('#rkBlastMaxDelayLabel');
-    if (blastMaxDelayLabel) blastMaxDelayLabel.textContent = t.blast.maxDelay;
-    const startBlastBtn = backdrop.querySelector('#rkStartBlastBtn');
-    if (startBlastBtn) startBlastBtn.textContent = t.blast.startBtn;
-    const pauseBlastBtn = backdrop.querySelector('#rkPauseBlastBtn');
-    if (pauseBlastBtn) pauseBlastBtn.textContent = isBlastPaused ? t.blast.resumeBtn : t.blast.pauseBtn;
-    const stopBlastBtn = backdrop.querySelector('#rkStopBlastBtn');
-    if (stopBlastBtn) stopBlastBtn.textContent = t.blast.stopBtn;
-    const blastStatusText = backdrop.querySelector('#rkBlastStatusText');
-    if (blastStatusText && !isBlastRunning) blastStatusText.textContent = t.blast.statusReady;
-
-    // Number Checker Tab
-    const checkerBannerTitle = backdrop.querySelector('#checkerTab .rk-blast-banner-title');
-    if (checkerBannerTitle) checkerBannerTitle.textContent = t.checker.title;
-    const checkerBannerDesc = backdrop.querySelector('#checkerTab .rk-blast-banner-desc');
-    if (checkerBannerDesc) checkerBannerDesc.textContent = t.checker.desc;
-    const checkerInputLabel = backdrop.querySelector('#rkCheckerInputLabel');
-    if (checkerInputLabel) checkerInputLabel.textContent = t.checker.inputLabel;
-    const checkerInput = backdrop.querySelector('#rkCheckerInputNumbers');
-    if (checkerInput) checkerInput.placeholder = t.checker.inputPlaceholder;
-    const checkerDelayLabel = backdrop.querySelector('#rkCheckerDelayLabel');
-    if (checkerDelayLabel) checkerDelayLabel.textContent = `${t.checker.delayLabel}:`;
-    const startCheckerBtn = backdrop.querySelector('#rkStartCheckerBtn');
-    if (startCheckerBtn) startCheckerBtn.textContent = t.checker.startBtn;
-    const pauseCheckerBtn = backdrop.querySelector('#rkPauseCheckerBtn');
-    if (pauseCheckerBtn) pauseCheckerBtn.textContent = isCheckerPaused ? t.checker.resumeBtn : t.checker.pauseBtn;
-    const stopCheckerBtn = backdrop.querySelector('#rkStopCheckerBtn');
-    if (stopCheckerBtn) stopCheckerBtn.textContent = t.checker.stopBtn;
-    const checkerStatusText = backdrop.querySelector('#rkCheckerStatusText');
-    if (checkerStatusText && !isCheckerRunning) checkerStatusText.textContent = t.checker.statusReady;
-    const checkerValidLabel = backdrop.querySelector('#rkCheckerValidLabel');
-    if (checkerValidLabel) checkerValidLabel.textContent = t.checker.validLabel;
-    const checkerInvalidLabel = backdrop.querySelector('#rkCheckerInvalidLabel');
-    if (checkerInvalidLabel) checkerInvalidLabel.textContent = t.checker.invalidLabel;
-    const copyValidBtn = backdrop.querySelector('#rkCopyValidBtn');
-    if (copyValidBtn) copyValidBtn.textContent = t.checker.copyValidBtn;
-    const sendValidToBlastBtn = backdrop.querySelector('#rkSendValidToBlastBtn');
-    if (sendValidToBlastBtn) sendValidToBlastBtn.textContent = t.checker.sendToBlastBtn;
-    const copyInvalidBtn = backdrop.querySelector('#rkCopyInvalidBtn');
-    if (copyInvalidBtn) copyInvalidBtn.textContent = currentLang === 'id' ? 'Salin Nomor Invalid' : 'Copy Invalid Numbers';
-
-    // Auto-Reply Tab
-    const autoReplySwitchName = backdrop.querySelector('#rkAutoReplySwitchName');
-    if (autoReplySwitchName) autoReplySwitchName.textContent = t.autoReply.enableSwitch;
-    const autoReplySwitchDesc = backdrop.querySelector('#rkAutoReplySwitchDesc');
-    if (autoReplySwitchDesc) autoReplySwitchDesc.textContent = t.autoReply.desc;
-    const autoReplyCooldownLabel = backdrop.querySelector('#rkAutoReplyCooldownLabel');
-    if (autoReplyCooldownLabel) autoReplyCooldownLabel.textContent = t.autoReply.cooldownLabel;
-    const autoReplyCooldownDesc = backdrop.querySelector('#rkAutoReplyCooldownDesc');
-    if (autoReplyCooldownDesc) autoReplyCooldownDesc.textContent = t.autoReply.cooldownDesc;
-    const autoReplyFormTitle = backdrop.querySelector('#rkAutoReplyFormTitle');
-    if (autoReplyFormTitle) autoReplyFormTitle.textContent = t.autoReply.addNewTitle;
-    const autoReplyKeywordLabel = backdrop.querySelector('#rkAutoReplyKeywordLabel');
-    if (autoReplyKeywordLabel) autoReplyKeywordLabel.textContent = t.autoReply.keywordLabel;
-    const inputRuleKeyword = backdrop.querySelector('#rkInputRuleKeyword');
-    if (inputRuleKeyword) inputRuleKeyword.placeholder = t.autoReply.keywordPlaceholder;
-    const autoReplyMatchTypeLabel = backdrop.querySelector('#rkAutoReplyMatchTypeLabel');
-    if (autoReplyMatchTypeLabel) autoReplyMatchTypeLabel.textContent = t.autoReply.matchTypeLabel;
-    const selectRuleMatchType = backdrop.querySelector('#rkSelectRuleMatchType');
-    if (selectRuleMatchType) {
-      selectRuleMatchType.options[0].text = t.autoReply.matchContains;
-      selectRuleMatchType.options[1].text = t.autoReply.matchExact;
-    }
-    const autoReplyReplyTextLabel = backdrop.querySelector('#rkAutoReplyReplyTextLabel');
-    if (autoReplyReplyTextLabel) autoReplyReplyTextLabel.textContent = t.autoReply.replyTextLabel;
-    const inputRuleReplyText = backdrop.querySelector('#rkInputRuleReplyText');
-    if (inputRuleReplyText) inputRuleReplyText.placeholder = t.autoReply.replyPlaceholder;
-    const cancelRuleBtn = backdrop.querySelector('#rkCancelRuleBtn');
-    if (cancelRuleBtn) cancelRuleBtn.textContent = t.autotext.cancel;
-    const saveRuleBtn = backdrop.querySelector('#rkSaveRuleBtn');
-    if (saveRuleBtn) saveRuleBtn.textContent = t.autoReply.saveRuleBtn;
-    const autoReplyActiveRulesTitle = backdrop.querySelector('#rkAutoReplyActiveRulesTitle');
-    if (autoReplyActiveRulesTitle) autoReplyActiveRulesTitle.textContent = t.autoReply.activeRulesTitle;
-    backdrop.querySelectorAll('.rk-match-pill').forEach(pill => {
-      const isExact = pill.dataset.match === 'exact';
-      pill.textContent = isExact ? t.autoReply.matchExact : t.autoReply.matchContains;
-    });
-
-    // Exporter Tab
-    const exportGroupTitle = backdrop.querySelector('#rkExportGroupTitle');
-    if (exportGroupTitle) exportGroupTitle.textContent = t.export.groupTitle;
-    const exportGroupDesc = backdrop.querySelector('#rkExportGroupDesc');
-    if (exportGroupDesc) exportGroupDesc.textContent = t.export.groupDesc;
-    const fetchGroupMembersBtn = backdrop.querySelector('#rkFetchGroupMembersBtn');
-    if (fetchGroupMembersBtn) fetchGroupMembersBtn.textContent = t.export.fetchGroupBtn;
-    const exportChatTitle = backdrop.querySelector('#rkExportChatTitle');
-    if (exportChatTitle) exportChatTitle.textContent = t.export.chatTitle;
-    const exportChatDesc = backdrop.querySelector('#rkExportChatDesc');
-    if (exportChatDesc) exportChatDesc.textContent = t.export.chatDesc;
-    const fetchChatContactsBtn = backdrop.querySelector('#rkFetchChatContactsBtn');
-    if (fetchChatContactsBtn) fetchChatContactsBtn.textContent = t.export.fetchChatsBtn;
-    const exportResultsTitle = backdrop.querySelector('#rkExportResultsTitle');
-    if (exportResultsTitle) exportResultsTitle.textContent = currentLang === 'id' ? 'Hasil Ekstraksi Kontak' : 'Contact Extraction Results';
-    const exportColName = backdrop.querySelector('#rkExportColName');
-    if (exportColName) exportColName.textContent = t.export.tableColName;
-    const exportColPhone = backdrop.querySelector('#rkExportColPhone');
-    if (exportColPhone) exportColPhone.textContent = t.export.tableColPhone;
-    const exportColRole = backdrop.querySelector('#rkExportColRole');
-    if (exportColRole) exportColRole.textContent = t.export.tableColRole;
-    const downloadCsvBtn = backdrop.querySelector('#rkDownloadCsvBtn');
-    if (downloadCsvBtn) downloadCsvBtn.textContent = t.export.downloadCsvBtn;
-    const downloadTxtBtn = backdrop.querySelector('#rkDownloadTxtBtn');
-    if (downloadTxtBtn) downloadTxtBtn.textContent = t.export.downloadTxtBtn;
-    const exportToBlastBtn = backdrop.querySelector('#rkExportToBlastBtn');
-    if (exportToBlastBtn) exportToBlastBtn.textContent = t.export.sendToBlastBtn;
-    const exportToCheckerBtn = backdrop.querySelector('#rkExportToCheckerBtn');
-    if (exportToCheckerBtn) exportToCheckerBtn.textContent = t.export.sendToCheckerBtn;
-
-    // Autotext inputs & empty notice
-    const inputTrigger = backdrop.querySelector('#rkInputTrigger');
-    if (inputTrigger) inputTrigger.placeholder = currentLang === 'id' ? '/contoh' : '/example';
-    const inputText = backdrop.querySelector('#rkInputText');
-    if (inputText) inputText.placeholder = currentLang === 'id' ? 'Tulis pesan template...' : 'Write template message...';
-    const emptyAutotext = backdrop.querySelector('#rkEmptyAutotextNotice');
-    if (emptyAutotext) emptyAutotext.textContent = t.autotext.emptyNotice;
-
-    // Auto-Reply empty notice & action buttons
-    const emptyRules = backdrop.querySelector('#rkEmptyAutoReplyNotice');
-    if (emptyRules) emptyRules.textContent = t.autoReply.noRules;
-    backdrop.querySelectorAll('.edit-rule-btn').forEach(b => b.title = t.autotext.editBtn);
-    backdrop.querySelectorAll('.delete-rule-btn').forEach(b => b.title = t.autotext.deleteBtn);
-
-    // Export count badge
-    const countBadge = backdrop.querySelector('#rkExportCountBadge');
-    if (countBadge && typeof exportedContactsList !== 'undefined' && exportedContactsList.length > 0) {
-      countBadge.textContent = `${exportedContactsList.length} ${currentLang === 'id' ? 'Kontak' : 'Contacts'}`;
+  function loadSettings() {
+    try {
+      const saved = localStorage.getItem(STATE_KEY);
+      if (!saved) return validateSettings({}, DEFAULT_SETTINGS);
+      return validateSettings(JSON.parse(saved), DEFAULT_SETTINGS);
+    } catch {
+      return validateSettings({}, DEFAULT_SETTINGS);
     }
   }
 
-  // ========================================================
-  // Privacy Classes Injection
-  // ========================================================
+  function saveSettings() {
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(settings));
+    } catch (err) {
+      const t = getI18n();
+      showToast('XenoWA', err.message || t.storage.clearError, 'error', { native: false });
+    }
+    applyPrivacyClasses();
+    if (typeof updateModalTabBadges === 'function') {
+      updateModalTabBadges();
+    }
+  }
+
   function applyPrivacyClasses() {
     const root = document.documentElement;
     root.classList.toggle('rk-blur-contacts', Boolean(settings.blurContacts));
@@ -911,10 +1965,23 @@
     root.classList.toggle('rk-blur-media', Boolean(settings.blurMedia));
   }
 
-  // ========================================================
-  // Notification Toast System (Native WhatsApp Web UI)
-  // ========================================================
-  function showToast(title, subtitle = '', type = 'online') {
+  function syncThemeWithWhatsApp() {
+    const root = document.documentElement;
+    const body = document.body;
+    if (!body) return;
+    const isDark = body.classList.contains('dark') ||
+                   root.classList.contains('dark') ||
+                   root.getAttribute('data-theme') === 'dark';
+    root.classList.toggle('xenowa-theme-light', !isDark);
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function showToast(title, subtitle = '', type = 'online', options = {}) {
+    const { duration = 3800, native = false, actionLabel = '', onAction = null } = options;
+
     let container = document.getElementById('xenowaToastContainer');
     if (!container) {
       container = document.createElement('div');
@@ -923,80 +1990,112 @@
       document.body.appendChild(container);
     }
 
+    // Limit stacked toasts to avoid screen clutter
+    while (container.children.length >= 4) {
+      container.firstElementChild.remove();
+    }
+
+    const iconMap = {
+      online: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>',
+      warn: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>',
+      error: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>',
+      revoked: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>',
+      info: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>'
+    };
+
     const toast = document.createElement('div');
     toast.className = 'rk-toast';
-
-    const iconSvg = type === 'online'
-      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>';
-
     toast.innerHTML = `
-      <div class="rk-toast-icon ${type}">
-        ${iconSvg}
+      <div class="rk-toast-icon ${escapeHtml(type)}">
+        ${iconMap[type] || iconMap.info}
       </div>
       <div class="rk-toast-text">
         <div class="rk-toast-title">${escapeHtml(title)}</div>
         ${subtitle ? `<div class="rk-toast-subtitle">${escapeHtml(subtitle)}</div>` : ''}
       </div>
+      ${actionLabel ? `<button class="rk-toast-action" type="button">${escapeHtml(actionLabel)}</button>` : ''}
     `;
+
+    if (actionLabel && typeof onAction === 'function') {
+      const actionBtn = toast.querySelector('.rk-toast-action');
+      if (actionBtn) {
+        actionBtn.onclick = () => {
+          onAction();
+          toast.remove();
+        };
+      }
+    }
 
     container.appendChild(toast);
     setTimeout(() => {
       toast.classList.add('hiding');
-      setTimeout(() => toast.remove(), 250);
-    }, 3500);
+      setTimeout(() => toast.remove(), 220);
+    }, duration);
 
-    // Send Electron native toast
-    try {
-      if (window.electronAPI && window.electronAPI.showNotification) {
+    if (native && window.electronAPI && window.electronAPI.showNotification) {
+      try {
         window.electronAPI.showNotification(title, subtitle);
+      } catch {
+        // Ignore bridge failure
       }
-    } catch (e) {}
-  }
-
-  // ========================================================
-  // Helpers
-  // ========================================================
-  function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-  }
-
-  function resolveSpintax(text) {
-    const regex = /\{([^{}]+)\}/g;
-    let result = text;
-    while (regex.test(result)) {
-      result = result.replace(regex, (match, choices) => {
-        const parts = choices.split('|');
-        return parts[Math.floor(Math.random() * parts.length)].trim();
-      });
     }
-    return result;
   }
 
-  function parseNumbersInput(raw) {
-    return raw
-      .split(/[\n,;]+/)
-      .map(n => n.replace(/[^\d]/g, '').trim())
-      .filter(n => n.length >= 7);
-  }
+  /**
+   * Non-blocking styled confirmation modal replacing browser confirm().
+   */
+  function showConfirmDialog(title, message, options = {}) {
+    return new Promise((resolve) => {
+      const t = getI18n();
+      const { confirmLabel = t.confirm, cancelLabel = t.cancel, danger = false } = options;
 
-  function openChatForPhone(phone) {
-    let cleanPhone = phone.replace(/[^\d]/g, '');
-    if (cleanPhone.startsWith('0')) cleanPhone = '62' + cleanPhone.slice(1);
-    const link = document.createElement('a');
-    link.href = `https://web.whatsapp.com/send?phone=${cleanPhone}`;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => link.remove(), 1000);
+      const backdrop = document.createElement('div');
+      backdrop.className = 'rk-modal-backdrop';
+      backdrop.style.zIndex = '100020';
+
+      backdrop.innerHTML = `
+        <div class="rk-modal-card rk-compact" role="dialog" aria-modal="true">
+          <div style="font-size:15.5px; font-weight:600; color:var(--rk-text-primary); margin-bottom:8px;">
+            ${escapeHtml(title)}
+          </div>
+          <div style="font-size:13px; color:var(--rk-text-secondary); line-height:1.45; margin-bottom:18px;">
+            ${escapeHtml(message)}
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="rk-btn-secondary" data-action="cancel">${escapeHtml(cancelLabel)}</button>
+            <button type="button" class="${danger ? 'rk-btn-danger' : 'rk-btn-primary'}" data-action="confirm">${escapeHtml(confirmLabel)}</button>
+          </div>
+        </div>
+      `;
+
+      const cleanup = (result) => {
+        window.removeEventListener('keydown', onKey);
+        backdrop.remove();
+        resolve(result);
+      };
+
+      const onKey = (e) => {
+        if (e.key === 'Escape') cleanup(false);
+      };
+
+      backdrop.onclick = (e) => {
+        if (e.target === backdrop) cleanup(false);
+      };
+      backdrop.querySelector('[data-action="cancel"]').onclick = () => cleanup(false);
+      backdrop.querySelector('[data-action="confirm"]').onclick = () => cleanup(true);
+      window.addEventListener('keydown', onKey);
+      document.body.appendChild(backdrop);
+      backdrop.querySelector('[data-action="confirm"]').focus();
+    });
   }
 
   function downloadFile(content, fileName, mimeType) {
+    const safeName = sanitizeFileName(fileName, 'xenowa-export.txt');
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = fileName;
+    a.download = safeName;
     document.body.appendChild(a);
     a.click();
     setTimeout(() => {
@@ -1005,9 +2104,213 @@
     }, 1000);
   }
 
+  async function downloadMediaFromUrl(src, fileName) {
+    if (!src) throw new Error('Missing media URL');
+    const safeName = sanitizeFileName(fileName, `media_${Date.now()}`);
+
+    if (src.startsWith('blob:') || src.startsWith('data:')) {
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 1000);
+      return;
+    }
+
+    const res = await fetch(src, { credentials: 'include' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = safeName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 1200);
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(String(text || ''));
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = String(text || '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+
+  /**
+   * Opens a chat for a phone number using WhatsApp Web's internal link click.
+   */
+  function openChatForPhone(rawPhone, options = {}) {
+    const cleanPhone = normalizePhone(rawPhone, settings.defaultCountryCode);
+    if (!cleanPhone || cleanPhone.length < 7) return false;
+
+    if (options.recordRecent) {
+      settings.recentDirectChats = sanitizeRecentDirectChats([
+        cleanPhone,
+        ...(settings.recentDirectChats || [])
+      ]);
+      saveSettings();
+    }
+
+    const link = document.createElement('a');
+    link.href = `https://web.whatsapp.com/send?phone=${cleanPhone}`;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => link.remove(), 1000);
+    return true;
+  }
+
+  /**
+   * Shows or updates a floating background pill when Bulk Sender or Number Checker runs.
+   */
+  function updateBackgroundProgressPill({ mode, done, total, paused, onOpen, onStop }) {
+    let pill = document.getElementById('xenowaProgressPill');
+    if (document.getElementById('xenowaSettingsModal')) {
+      if (pill) pill.remove();
+      return;
+    }
+
+    const t = getI18n();
+    const label = mode === 'blast' ? t.progressPill.blastLabel : t.progressPill.checkerLabel;
+    const statusText = paused ? ` (${t.progressPill.pausedLabel})` : '';
+
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'xenowaProgressPill';
+      pill.className = 'rk-progress-pill';
+      pill.innerHTML = `
+        <span class="rk-pill-dot" id="rkPillDot"></span>
+        <span id="rkPillText"></span>
+        <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkPillOpenBtn">${escapeHtml(t.progressPill.openBtn)}</button>
+        <button type="button" class="rk-btn-danger rk-btn-sm" id="rkPillStopBtn">${escapeHtml(t.progressPill.stopBtn)}</button>
+      `;
+      document.body.appendChild(pill);
+    }
+
+    const dot = pill.querySelector('#rkPillDot');
+    const textEl = pill.querySelector('#rkPillText');
+    const openBtn = pill.querySelector('#rkPillOpenBtn');
+    const stopBtn = pill.querySelector('#rkPillStopBtn');
+
+    if (dot) dot.classList.toggle('paused', Boolean(paused));
+    if (textEl) textEl.textContent = `${label}${statusText}: ${done}/${total}`;
+    if (openBtn) openBtn.onclick = () => { if (typeof onOpen === 'function') onOpen(); };
+    if (stopBtn) stopBtn.onclick = () => { if (typeof onStop === 'function') onStop(); };
+  }
+
+  function hideBackgroundProgressPill() {
+    const pill = document.getElementById('xenowaProgressPill');
+    if (pill) pill.remove();
+  }
+
+  /**
+   * Inspects live WhatsApp Web DOM selectors honestly without modifying anything.
+   */
+  function collectDomDiagnostics() {
+    const checks = [
+      { key: '#side header', found: Boolean(document.querySelector('#side header')) },
+      { key: '#pane-side', found: Boolean(document.querySelector('#pane-side')) },
+      { key: 'chat rows ([role="listitem"])', found: document.querySelectorAll('#pane-side div[role="listitem"]').length > 0, count: document.querySelectorAll('#pane-side div[role="listitem"]').length },
+      { key: '#main header', found: Boolean(document.querySelector('#main header')) },
+      { key: 'composer (#main footer [contenteditable])', found: Boolean(document.querySelector('#main footer div[contenteditable="true"]')) },
+      { key: 'messages (.message-in / msg-container)', found: document.querySelectorAll('#main .message-in, #main div[data-testid="msg-container"]').length > 0, count: document.querySelectorAll('#main .message-in, #main div[data-testid="msg-container"]').length },
+      { key: 'audio players (<audio>)', found: document.querySelectorAll('audio').length > 0, count: document.querySelectorAll('audio').length },
+      { key: 'group info drawer', found: Boolean(document.querySelector('[data-testid="group-info-drawer"], [data-testid="chat-info-drawer"]')) },
+      { key: 'status viewer', found: Boolean(document.querySelector('div[data-testid="status-v3-main"], div[aria-label="Status view" i]')) }
+    ];
+    return checks;
+  }
+
+  /**
+   * Reads a local TXT/CSV file into text using a temporary file input.
+   */
+  function pickTextFile(accept = '.txt,.csv') {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = accept;
+      input.style.display = 'none';
+      input.onchange = (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) {
+          input.remove();
+          resolve(null);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          input.remove();
+          resolve(typeof ev.target?.result === 'string' ? ev.target.result : '');
+        };
+        reader.onerror = () => {
+          input.remove();
+          resolve(null);
+        };
+        reader.readAsText(file);
+      };
+      document.body.appendChild(input);
+      input.click();
+    });
+  }
+
+
+  // --- Module: 04-lock-screen.js ---
   // ========================================================
-  // Change PIN Dialog (Masked in-DOM modal, zero browser prompt)
+  // Hardened PIN Lock Screen & Idle Auto-Lock
+  // Salted SHA-256 verification + Brute-Force Cooldown
   // ========================================================
+  let failedPinAttempts = 0;
+  let pinLockoutUntil = 0;
+  let idleTimerId = null;
+
+  const MAX_PIN_ATTEMPTS = 5;
+  const LOCKOUT_SECONDS = 30;
+
+  function resetIdleTimer() {
+    if (idleTimerId) {
+      clearTimeout(idleTimerId);
+      idleTimerId = null;
+    }
+    const mins = Number(settings.idleLockMinutes) || 0;
+    if (mins <= 0 || isLocked) return;
+    idleTimerId = setTimeout(() => {
+      if (!isLocked && (Number(settings.idleLockMinutes) || 0) > 0) {
+        lockApp();
+      }
+    }, mins * 60 * 1000);
+  }
+
+  function initIdleAutoLock() {
+    if (window.__XENOWA_IDLE_BOUND) return;
+    window.__XENOWA_IDLE_BOUND = true;
+
+    let throttle = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - throttle < 2000) return;
+      throttle = now;
+      resetIdleTimer();
+    };
+
+    ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'].forEach((evt) => {
+      window.addEventListener(evt, onActivity, { passive: true });
+    });
+
+    resetIdleTimer();
+  }
+
   function openChangePinDialog() {
     const existing = document.getElementById('xenowaChangePinModal');
     if (existing) existing.remove();
@@ -1016,36 +2319,36 @@
     const modal = document.createElement('div');
     modal.id = 'xenowaChangePinModal';
     modal.className = 'rk-modal-backdrop';
-    modal.style.zIndex = '100005';
+    modal.style.zIndex = '100008';
 
     modal.innerHTML = `
-      <div class="rk-modal-card" style="width: 380px; max-width: 92vw; padding: 22px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
-          <div style="font-size: 16px; font-weight: 500; color: #e9edef;">${t.security.modalTitle}</div>
-          <button class="rk-close-btn" id="rkClosePinModal">&times;</button>
+      <div class="rk-modal-card rk-compact" role="dialog" aria-modal="true">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <div style="font-size:15.5px; font-weight:600; color:var(--rk-text-primary);">${escapeHtml(t.security.modalTitle)}</div>
+          <button type="button" class="rk-close-btn" id="rkClosePinModal" aria-label="${escapeHtml(t.close)}">&times;</button>
         </div>
-        <div style="font-size: 13px; color: #8696a0; margin-bottom: 18px; line-height: 1.4;">${t.security.modalDesc}</div>
+        <div class="rk-hint" style="margin-bottom:14px;">${escapeHtml(t.security.modalDesc)}</div>
 
-        <div style="margin-bottom: 14px;">
-          <label style="display:block; font-size: 12px; font-weight: 500; color: #8696a0; margin-bottom: 6px;">${t.security.currentPinLabel}</label>
-          <input type="password" id="rkInputCurrentPin" maxlength="4" class="rk-text-input" placeholder="${t.security.currentPinPlaceholder}" inputmode="numeric" autocomplete="off" style="letter-spacing: 6px; text-align: center; font-size: 18px; font-weight: 600;">
-        </div>
-
-        <div style="margin-bottom: 14px;">
-          <label style="display:block; font-size: 12px; font-weight: 500; color: #8696a0; margin-bottom: 6px;">${t.security.newPinLabel}</label>
-          <input type="password" id="rkInputNewPin" maxlength="4" class="rk-text-input" placeholder="${t.security.newPinPlaceholder}" inputmode="numeric" autocomplete="off" style="letter-spacing: 6px; text-align: center; font-size: 18px; font-weight: 600;">
+        <div class="rk-input-group" style="margin-bottom:12px;">
+          <label for="rkInputCurrentPin">${escapeHtml(t.security.currentPinLabel)}</label>
+          <input type="password" id="rkInputCurrentPin" maxlength="4" class="rk-text-input rk-pin-input" placeholder="••••" inputmode="numeric" autocomplete="off">
         </div>
 
-        <div style="margin-bottom: 6px;">
-          <label style="display:block; font-size: 12px; font-weight: 500; color: #8696a0; margin-bottom: 6px;">${t.security.confirmPinLabel}</label>
-          <input type="password" id="rkInputConfirmPin" maxlength="4" class="rk-text-input" placeholder="${t.security.confirmPinPlaceholder}" inputmode="numeric" autocomplete="off" style="letter-spacing: 6px; text-align: center; font-size: 18px; font-weight: 600;">
+        <div class="rk-input-group" style="margin-bottom:12px;">
+          <label for="rkInputNewPin">${escapeHtml(t.security.newPinLabel)}</label>
+          <input type="password" id="rkInputNewPin" maxlength="4" class="rk-text-input rk-pin-input" placeholder="••••" inputmode="numeric" autocomplete="off">
         </div>
 
-        <div id="rkPinErrorNotice" style="color: #ea4335; font-size: 12.5px; min-height: 18px; margin-top: 8px; text-align: center;"></div>
+        <div class="rk-input-group" style="margin-bottom:6px;">
+          <label for="rkInputConfirmPin">${escapeHtml(t.security.confirmPinLabel)}</label>
+          <input type="password" id="rkInputConfirmPin" maxlength="4" class="rk-text-input rk-pin-input" placeholder="••••" inputmode="numeric" autocomplete="off">
+        </div>
 
-        <div style="display:flex; justify-content:flex-end; gap: 10px; margin-top: 20px;">
-          <button class="rk-btn-secondary" id="rkCancelPinModal">${t.security.cancelBtn}</button>
-          <button class="rk-btn-primary" id="rkSavePinBtn">${t.security.savePinBtn}</button>
+        <div id="rkPinErrorNotice" class="rk-form-error" style="text-align:center; margin-top:6px;"></div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+          <button type="button" class="rk-btn-secondary" id="rkCancelPinModal">${escapeHtml(t.security.cancelBtn)}</button>
+          <button type="button" class="rk-btn-primary" id="rkSavePinBtn">${escapeHtml(t.security.savePinBtn)}</button>
         </div>
       </div>
     `;
@@ -1057,705 +2360,1290 @@
     const inputConfirm = modal.querySelector('#rkInputConfirmPin');
     const errorNotice = modal.querySelector('#rkPinErrorNotice');
     const saveBtn = modal.querySelector('#rkSavePinBtn');
-    const cancelBtn = modal.querySelector('#rkCancelPinModal');
-    const closeBtn = modal.querySelector('#rkClosePinModal');
 
-    [inputCurrent, inputNew, inputConfirm].forEach(input => {
+    const closeModal = () => {
+      window.removeEventListener('keydown', onEsc);
+      modal.remove();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') closeModal();
+    };
+
+    window.addEventListener('keydown', onEsc);
+    modal.querySelector('#rkCancelPinModal').onclick = closeModal;
+    modal.querySelector('#rkClosePinModal').onclick = closeModal;
+    modal.onclick = (e) => {
+      if (e.target === modal) closeModal();
+    };
+
+    [inputCurrent, inputNew, inputConfirm].forEach((input) => {
       input.addEventListener('input', () => {
         input.value = input.value.replace(/\D/g, '').slice(0, 4);
         errorNotice.textContent = '';
       });
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          saveBtn.click();
-        }
+        if (e.key === 'Enter') saveBtn.click();
       });
     });
 
-    setTimeout(() => inputCurrent.focus(), 50);
+    setTimeout(() => inputCurrent.focus(), 40);
 
-    const closeModal = () => modal.remove();
-    cancelBtn.onclick = closeModal;
-    closeBtn.onclick = closeModal;
-    modal.onclick = (e) => {
-      if (e.target === modal) closeModal();
-    };
-
-    saveBtn.onclick = () => {
+    saveBtn.onclick = async () => {
       const currentVal = inputCurrent.value.trim();
       const newVal = inputNew.value.trim();
       const confirmVal = inputConfirm.value.trim();
-      const activePin = settings.pinCode || '7777';
 
-      if (currentVal !== activePin) {
-        errorNotice.textContent = t.security.errorWrongCurrent;
-        inputCurrent.focus();
-        inputCurrent.select();
-        return;
+      saveBtn.disabled = true;
+      try {
+        const isCurrentValid = await verifyPinInput(currentVal, settings);
+        if (!isCurrentValid) {
+          errorNotice.textContent = t.security.errorWrongCurrent;
+          inputCurrent.focus();
+          inputCurrent.select();
+          return;
+        }
+        if (!/^\d{4}$/.test(newVal)) {
+          errorNotice.textContent = t.security.errorInvalidNew;
+          inputNew.focus();
+          return;
+        }
+        if (newVal !== confirmVal) {
+          errorNotice.textContent = t.security.errorMismatch;
+          inputConfirm.focus();
+          return;
+        }
+
+        const record = await createPinRecord(newVal);
+        settings.pinHash = record.pinHash;
+        settings.pinSalt = record.pinSalt;
+        settings.pinCode = '';
+        saveSettings();
+        closeModal();
+        showToast(t.security.pinUpdated, t.security.pinUpdatedDesc, 'online');
+      } finally {
+        saveBtn.disabled = false;
       }
-
-      if (!/^\d{4}$/.test(newVal)) {
-        errorNotice.textContent = t.security.errorInvalidNew;
-        inputNew.focus();
-        return;
-      }
-
-      if (newVal !== confirmVal) {
-        errorNotice.textContent = t.security.errorMismatch;
-        inputConfirm.focus();
-        return;
-      }
-
-      settings.pinCode = newVal;
-      saveSettings();
-      closeModal();
-      showToast(t.security.pinUpdated, t.security.pinUpdatedDesc, 'online');
     };
   }
 
-  // ========================================================
-  // Settings Modal & Full Power Suite
-  // Flat WhatsApp Web layout, no emojis, no slashes
-  // ========================================================
-  function openSettingsModal(targetTabId = 'featuresTab') {
-    const existing = document.getElementById('xenowaSettingsModal');
-    if (existing) existing.remove();
+  function lockApp() {
+    if (isLocked || document.getElementById('xenowaLockScreen')) return;
+    isLocked = true;
+    let enteredPin = '';
+    let lockoutTimer = null;
 
     const t = getI18n();
+    const lock = document.createElement('div');
+    lock.id = 'xenowaLockScreen';
+    lock.className = 'rk-lock-screen';
+
+    lock.innerHTML = `
+      <div class="rk-lock-icon-circle">
+        <svg viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+      </div>
+      <div class="rk-lock-title">${escapeHtml(t.lock.title)}</div>
+      <div class="rk-lock-subtitle" id="rkLockSubtitle">${escapeHtml(t.lock.subtitle)}</div>
+      <div class="rk-pin-dots">
+        <div class="rk-pin-dot" id="rkPinDot0"></div>
+        <div class="rk-pin-dot" id="rkPinDot1"></div>
+        <div class="rk-pin-dot" id="rkPinDot2"></div>
+        <div class="rk-pin-dot" id="rkPinDot3"></div>
+      </div>
+      <div class="rk-keypad">
+        ${['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) =>
+          `<button type="button" class="rk-key-btn" data-key="${d}">${d}</button>`
+        ).join('')}
+        <button type="button" class="rk-key-btn" data-key="C" style="color:var(--rk-danger);">${escapeHtml(t.lock.clearKey)}</button>
+        <button type="button" class="rk-key-btn" data-key="0">0</button>
+        <button type="button" class="rk-key-btn" data-key="OK" style="color:var(--rk-emerald); font-size:15px; font-weight:700;">${escapeHtml(t.lock.okKey)}</button>
+      </div>
+    `;
+
+    document.body.appendChild(lock);
+    const subtitle = lock.querySelector('#rkLockSubtitle');
+    const keyBtns = Array.from(lock.querySelectorAll('.rk-key-btn'));
+
+    const updateDots = () => {
+      for (let i = 0; i < 4; i++) {
+        const dot = lock.querySelector(`#rkPinDot${i}`);
+        if (dot) dot.classList.toggle('filled', i < enteredPin.length);
+      }
+    };
+
+    const setKeypadDisabled = (disabled) => {
+      keyBtns.forEach((b) => { b.disabled = disabled; });
+    };
+
+    const updateLockoutUI = () => {
+      const remaining = Math.ceil((pinLockoutUntil - Date.now()) / 1000);
+      if (remaining > 0) {
+        setKeypadDisabled(true);
+        subtitle.style.color = '#f15c6d';
+        subtitle.textContent = getI18n().lock.lockedOut.replace('{sec}', remaining);
+        return true;
+      }
+      if (lockoutTimer) {
+        clearInterval(lockoutTimer);
+        lockoutTimer = null;
+      }
+      setKeypadDisabled(false);
+      subtitle.style.color = '';
+      subtitle.textContent = getI18n().lock.subtitle;
+      return false;
+    };
+
+    const unlock = () => {
+      isLocked = false;
+      failedPinAttempts = 0;
+      pinLockoutUntil = 0;
+      if (lockoutTimer) clearInterval(lockoutTimer);
+      window.removeEventListener('keydown', keyListener);
+      lock.remove();
+      resetIdleTimer();
+    };
+
+    const verifyPin = async () => {
+      if (Date.now() < pinLockoutUntil) {
+        updateLockoutUI();
+        return;
+      }
+
+      const candidate = enteredPin;
+      if (!/^\d{4}$/.test(candidate)) return;
+
+      const ok = await verifyPinInput(candidate, settings);
+      if (ok) {
+        // Auto-migrate legacy plaintext PIN to salted SHA-256 on first unlock
+        if (!settings.pinHash || !settings.pinSalt) {
+          try {
+            const record = await createPinRecord(candidate);
+            settings.pinHash = record.pinHash;
+            settings.pinSalt = record.pinSalt;
+            settings.pinCode = '';
+            saveSettings();
+          } catch {
+            // Keep existing if crypto unavailable
+          }
+        }
+        unlock();
+        return;
+      }
+
+      enteredPin = '';
+      updateDots();
+      failedPinAttempts++;
+
+      if (failedPinAttempts >= MAX_PIN_ATTEMPTS) {
+        failedPinAttempts = 0;
+        pinLockoutUntil = Date.now() + LOCKOUT_SECONDS * 1000;
+        updateLockoutUI();
+        lockoutTimer = setInterval(updateLockoutUI, 1000);
+      } else {
+        const left = MAX_PIN_ATTEMPTS - failedPinAttempts;
+        subtitle.style.color = '#f15c6d';
+        subtitle.textContent = getI18n().lock.error.replace('{left}', left);
+        setTimeout(() => {
+          if (isLocked && Date.now() >= pinLockoutUntil) {
+            subtitle.style.color = '';
+            subtitle.textContent = getI18n().lock.subtitle;
+          }
+        }, 1600);
+      }
+    };
+
+    const handleDigit = (digit) => {
+      if (Date.now() < pinLockoutUntil) return;
+      if (digit === 'C') {
+        enteredPin = '';
+      } else if (digit === 'BACK') {
+        enteredPin = enteredPin.slice(0, -1);
+      } else if (digit === 'OK') {
+        verifyPin();
+        return;
+      } else if (/^\d$/.test(digit) && enteredPin.length < 4) {
+        enteredPin += digit;
+      }
+      updateDots();
+      if (enteredPin.length === 4) {
+        setTimeout(verifyPin, 100);
+      }
+    };
+
+    keyBtns.forEach((btn) => {
+      btn.onclick = () => handleDigit(btn.dataset.key);
+    });
+
+    const keyListener = (e) => {
+      if (!isLocked) {
+        window.removeEventListener('keydown', keyListener);
+        return;
+      }
+      e.stopPropagation();
+      if (e.key >= '0' && e.key <= '9') {
+        handleDigit(e.key);
+      } else if (e.key === 'Backspace') {
+        handleDigit('BACK');
+      } else if (e.key.toLowerCase() === 'c' || e.key === 'Escape') {
+        handleDigit('C');
+      } else if (e.key === 'Enter') {
+        verifyPin();
+      }
+    };
+
+    window.addEventListener('keydown', keyListener);
+    if (Date.now() < pinLockoutUntil) {
+      updateLockoutUI();
+      lockoutTimer = setInterval(updateLockoutUI, 1000);
+    }
+  }
+
+
+  // --- Module: 05-wa-enhancers.js ---
+  // ========================================================
+  // WhatsApp Web DOM Enhancers
+  // ========================================================
+  let profileDocClickBound = false;
+
+  function renderProfileMenuItems(menuEl) {
+    if (!menuEl) return;
+    const t = getI18n();
+    const activeId = getActiveProfileId();
+    const profileHtml = currentProfiles.map((p) => {
+      const isActive = String(p.id) === activeId;
+      return `<div class="xenowa-profile-item ${isActive ? 'active' : ''}" data-profile="${escapeHtml(p.id)}">
+        <span>${escapeHtml(p.name)}</span>
+        ${isActive ? '<span>•</span>' : ''}
+      </div>`;
+    }).join('');
+
+    menuEl.innerHTML = `
+      ${profileHtml}
+      <div class="xenowa-profile-divider"></div>
+      <div class="xenowa-profile-item xenowa-profile-action" data-action="settings"><span>${escapeHtml(t.profiles.openSettings)}</span></div>
+      <div class="xenowa-profile-item xenowa-profile-action" data-action="palette"><span>${escapeHtml(t.profiles.commandPalette)}</span></div>
+      <div class="xenowa-profile-item xenowa-profile-action" data-action="lock"><span>${escapeHtml(t.profiles.lockNow)}</span></div>
+    `;
+
+    menuEl.querySelectorAll('.xenowa-profile-item[data-profile]').forEach((item) => {
+      item.onclick = (e) => {
+        e.stopPropagation();
+        menuEl.classList.remove('open');
+        const pId = item.dataset.profile;
+        if (window.electronAPI && window.electronAPI.openProfile) {
+          window.electronAPI.openProfile(pId);
+        }
+      };
+    });
+
+    menuEl.querySelectorAll('.xenowa-profile-item[data-action]').forEach((item) => {
+      item.onclick = (e) => {
+        e.stopPropagation();
+        menuEl.classList.remove('open');
+        const act = item.dataset.action;
+        if (act === 'settings') openSettingsModal('featuresTab');
+        else if (act === 'palette' && typeof openCommandPalette === 'function') openCommandPalette();
+        else if (act === 'lock') lockApp();
+      };
+    });
+  }
+
+  function syncProfileHeaderUI() {
+    const t = getI18n();
+    const pId = getActiveProfileId();
+    const pill = document.getElementById('xenowaProfilePill');
+    if (pill) {
+      pill.title = t.profiles.switchTitle;
+      const span = pill.querySelector('span');
+      if (span) span.textContent = `${t.profiles.pillLabel} ${pId}`;
+    }
+    const menu = document.getElementById('xenowaProfileMenu');
+    if (menu) renderProfileMenuItems(menu);
+
+    const headerBtn = document.getElementById('xenowaHeaderBtn');
+    if (headerBtn) {
+      headerBtn.setAttribute('title', t.headerBtnTooltip);
+      headerBtn.setAttribute('aria-label', t.headerBtnTooltip);
+    }
+  }
+
+  function injectHeaderButton() {
+    if (document.getElementById('xenowaHeaderBtn')) return;
+
+    const header = document.querySelector('#side header');
+    if (!header) return;
+
+    // Declare `t` BEFORE using it (fixes previous TDZ ReferenceError crash!)
+    const t = getI18n();
+    const actionContainer = header.querySelector('div:last-child') || header;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'xenowaHeaderBtn';
+    btn.className = 'rk-header-btn';
+    btn.setAttribute('aria-label', t.headerBtnTooltip);
+    btn.setAttribute('title', t.headerBtnTooltip);
+
+    if (LOGO_SRC) {
+      btn.innerHTML = `<img src="${LOGO_SRC}" alt="XenoWA">`;
+    } else {
+      btn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.14 7.14 0 0 0-1.63-.94l-.36-2.54a.49.49 0 0 0-.48-.41h-3.84a.49.49 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.14.24.43.34.68.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.05.24.25.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.24.12.54.02.68-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>`;
+    }
+    btn.onclick = () => openSettingsModal('featuresTab');
+
+    const profileId = getActiveProfileId();
+    const profileWrapper = document.createElement('div');
+    profileWrapper.className = 'xenowa-profile-wrapper';
+    profileWrapper.innerHTML = `
+      <div class="xenowa-profile-pill" id="xenowaProfilePill" title="${escapeHtml(t.profiles.switchTitle)}">
+        <span>${escapeHtml(t.profiles.pillLabel)} ${escapeHtml(profileId)}</span>
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
+      </div>
+      <div class="xenowa-profile-menu" id="xenowaProfileMenu"></div>
+    `;
+
+    const pill = profileWrapper.querySelector('#xenowaProfilePill');
+    const menu = profileWrapper.querySelector('#xenowaProfileMenu');
+    renderProfileMenuItems(menu);
+
+    pill.onclick = (e) => {
+      e.stopPropagation();
+      menu.classList.toggle('open');
+    };
+
+    if (!profileDocClickBound) {
+      profileDocClickBound = true;
+      document.addEventListener('click', () => {
+        const m = document.getElementById('xenowaProfileMenu');
+        if (m) m.classList.remove('open');
+      });
+    }
+
+    actionContainer.prepend(profileWrapper);
+    actionContainer.prepend(btn);
+  }
+
+  // ========================================================
+  // Smart Chat Filters Bar with Live Counters
+  // ========================================================
+  function isChatRowUnread(chat) {
+    return Boolean(
+      chat.querySelector('span[data-testid="icon-unread-count"]') ||
+      chat.querySelector('span[aria-label*="unread" i]') ||
+      chat.querySelector('span[aria-label*="belum dibaca" i]')
+    );
+  }
+
+  function isChatRowGroup(chat) {
+    return Boolean(
+      chat.querySelector('span[data-testid="default-group"]') ||
+      chat.querySelector('span[data-icon="default-group"]') ||
+      chat.querySelector('span[data-icon="community-group"]')
+    );
+  }
+
+  function injectChatFilterBar() {
+    const existing = document.getElementById('xenowaChatFiltersBar');
+    if (existing) {
+      existing.style.display = settings.enableChatFilters ? 'flex' : 'none';
+      return;
+    }
+    if (!settings.enableChatFilters) return;
+
+    const side = document.querySelector('#side');
+    if (!side) return;
+
+    const searchBar = side.querySelector('div[data-testid="chat-list-search"]') ||
+                      side.querySelector('div[contenteditable="true"]')?.closest('div[tabindex="-1"]') ||
+                      side.querySelector('header');
+    if (!searchBar || !searchBar.parentNode) return;
+
+    const t = getI18n();
+    const bar = document.createElement('div');
+    bar.id = 'xenowaChatFiltersBar';
+    bar.className = 'rk-chat-filters-bar';
+
+    const filters = [
+      { id: 'all', label: t.filters.all },
+      { id: 'unread', label: t.filters.unread },
+      { id: 'groups', label: t.filters.groups },
+      { id: 'personal', label: t.filters.personal }
+    ];
+
+    bar.innerHTML = filters.map((f) => `
+      <button type="button" class="rk-filter-pill-btn ${activeChatFilter === f.id ? 'active' : ''}" data-filter="${f.id}">
+        <span class="rk-filter-label">${escapeHtml(f.label)}</span>
+        <span class="rk-filter-count" data-count-for="${f.id}"></span>
+      </button>
+    `).join('');
+
+    bar.querySelectorAll('.rk-filter-pill-btn').forEach((btn) => {
+      btn.onclick = () => {
+        bar.querySelectorAll('.rk-filter-pill-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeChatFilter = btn.dataset.filter;
+        applyChatFilter(activeChatFilter);
+      };
+    });
+
+    searchBar.parentNode.insertBefore(bar, searchBar.nextSibling);
+    applyChatFilter(activeChatFilter);
+  }
+
+  function syncChatFilterLabels() {
+    const bar = document.getElementById('xenowaChatFiltersBar');
+    if (!bar) return;
+    const t = getI18n();
+    bar.querySelectorAll('.rk-filter-pill-btn').forEach((btn) => {
+      const id = btn.dataset.filter;
+      const label = btn.querySelector('.rk-filter-label');
+      if (label && t.filters[id]) label.textContent = t.filters[id];
+    });
+  }
+
+  function applyChatFilter(filterId) {
+    const chatList = document.querySelectorAll('#pane-side div[role="listitem"]');
+    let unreadCount = 0;
+    let groupCount = 0;
+    let personalCount = 0;
+
+    chatList.forEach((chat) => {
+      const unread = isChatRowUnread(chat);
+      const group = isChatRowGroup(chat);
+      if (unread) unreadCount++;
+      if (group) groupCount++;
+      else personalCount++;
+
+      const shouldHide =
+        settings.enableChatFilters && (
+          (filterId === 'unread' && !unread) ||
+          (filterId === 'groups' && !group) ||
+          (filterId === 'personal' && group)
+        );
+
+      if (shouldHide) {
+        chat.style.display = 'none';
+        chat.dataset.rkHiddenByFilter = 'true';
+      } else if (chat.dataset.rkHiddenByFilter === 'true') {
+        chat.style.display = '';
+        delete chat.dataset.rkHiddenByFilter;
+      }
+    });
+
+    const bar = document.getElementById('xenowaChatFiltersBar');
+    if (bar) {
+      const counts = {
+        all: chatList.length,
+        unread: unreadCount,
+        groups: groupCount,
+        personal: personalCount
+      };
+      Object.entries(counts).forEach(([k, v]) => {
+        const el = bar.querySelector(`[data-count-for="${k}"]`);
+        if (el) el.textContent = v > 0 ? `(${v})` : '';
+      });
+    }
+  }
+
+  // ========================================================
+  // Autotext Quick Replies (Keyboard Nav + Partial Replace)
+  // ========================================================
+  function isMainComposer(el) {
+    if (!el || !el.matches) return false;
+    if (!el.matches('div[contenteditable="true"]')) return false;
+    return Boolean(el.closest('#main footer'));
+  }
+
+  function initQuickReplies() {
+    if (window.__XENOWA_QR_BOUND) return;
+    window.__XENOWA_QR_BOUND = true;
+
+    let popup = null;
+    let activeInput = null;
+    let selectedIdx = 0;
+    let currentMatches = [];
+
+    function hidePopup() {
+      if (popup) {
+        popup.remove();
+        popup = null;
+      }
+      activeInput = null;
+      currentMatches = [];
+      selectedIdx = 0;
+    }
+
+    function updateSelectedVisual() {
+      if (!popup) return;
+      const items = popup.querySelectorAll('.rk-quick-reply-item');
+      items.forEach((item, idx) => {
+        item.classList.toggle('selected', idx === selectedIdx);
+        if (idx === selectedIdx) {
+          item.scrollIntoView({ block: 'nearest' });
+        }
+      });
+    }
+
+    function insertTemplate(inputTarget, rawTemplate) {
+      const resolved = formatTemplate(rawTemplate);
+      const currentText = inputTarget.innerText || inputTarget.textContent || '';
+      const updated = replaceTrailingSlashQuery(currentText, resolved);
+
+      inputTarget.focus();
+      document.execCommand('selectAll', false, null);
+      document.execCommand('delete', false, null);
+      document.execCommand('insertText', false, updated);
+      hidePopup();
+    }
+
+    function showPopup(inputTarget, matches) {
+      hidePopup();
+      activeInput = inputTarget;
+      currentMatches = matches;
+      selectedIdx = 0;
+
+      popup = document.createElement('div');
+      popup.id = 'xenowaQuickReplyPopup';
+      popup.className = 'rk-quick-reply-popup';
+      popup.innerHTML = matches.map((m, idx) => `
+        <div class="rk-quick-reply-item ${idx === 0 ? 'selected' : ''}" data-idx="${idx}">
+          <div class="rk-quick-reply-trigger">${escapeHtml(m.trigger)}</div>
+          <div class="rk-quick-reply-preview">${escapeHtml(m.text)}</div>
+        </div>
+      `).join('');
+
+      document.body.appendChild(popup);
+      const rect = inputTarget.getBoundingClientRect();
+      popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 376))}px`;
+      popup.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
+
+      popup.querySelectorAll('.rk-quick-reply-item').forEach((item) => {
+        item.onmousedown = (e) => {
+          // Use mousedown so input blur doesn't close popup before selection
+          e.preventDefault();
+          const idx = Number(item.dataset.idx);
+          if (currentMatches[idx]) {
+            insertTemplate(inputTarget, currentMatches[idx].text);
+          }
+        };
+      });
+    }
+
+    document.addEventListener('input', (e) => {
+      if (!settings.enableQuickReplies || !isMainComposer(e.target)) {
+        hidePopup();
+        return;
+      }
+
+      const text = e.target.innerText || e.target.textContent || '';
+      const slashInfo = extractTrailingSlashQuery(text);
+      if (!slashInfo) {
+        hidePopup();
+        return;
+      }
+
+      const matches = settings.quickReplies.filter((q) =>
+        q.trigger.toLowerCase().replace(/^\//, '').startsWith(slashInfo.query)
+      );
+
+      if (matches.length > 0) {
+        showPopup(e.target, matches);
+      } else {
+        hidePopup();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!popup || !activeInput) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hidePopup();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectedIdx = (selectedIdx + 1) % currentMatches.length;
+        updateSelectedVisual();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectedIdx = (selectedIdx - 1 + currentMatches.length) % currentMatches.length;
+        updateSelectedVisual();
+      } else if (e.key === 'Tab' || e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        const chosen = currentMatches[selectedIdx];
+        if (chosen) insertTemplate(activeInput, chosen.text);
+      }
+    }, true);
+
+    document.addEventListener('click', (e) => {
+      if (popup && !popup.contains(e.target) && e.target !== activeInput) {
+        hidePopup();
+      }
+    });
+
+    document.addEventListener('focusout', () => {
+      setTimeout(() => {
+        if (popup && document.activeElement !== activeInput) {
+          hidePopup();
+        }
+      }, 150);
+    });
+  }
+
+  // ========================================================
+  // Status Downloader (Honest, Blob-Safe)
+  // ========================================================
+  function scanStoryViewer() {
+    if (!settings.enableStoryDownload) {
+      const stale = document.getElementById('xenowaStoryDownloadBtn');
+      if (stale) stale.remove();
+      return;
+    }
+
+    const storyContainer = document.querySelector('div[data-testid="status-v3-main"]') ||
+                           document.querySelector('div[aria-label="Status view" i]') ||
+                           document.querySelector('div[role="region"][aria-label*="Status" i]');
+
+    if (!storyContainer) {
+      const stale = document.getElementById('xenowaStoryDownloadBtn');
+      if (stale) stale.remove();
+      return;
+    }
+
+    if (document.getElementById('xenowaStoryDownloadBtn')) return;
+
+    const t = getI18n();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'xenowaStoryDownloadBtn';
+    btn.className = 'rk-status-download-btn';
+    btn.title = t.story.downloadBtnTitle;
+    btn.innerHTML = `
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+        <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
+      </svg>
+      <span>${escapeHtml(t.story.downloadBtnTitle)}</span>
+    `;
+
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      // Select the largest visible video/image so we never download the small sender avatar
+      const rawEls = Array.from(storyContainer.querySelectorAll('video[src], img[src]'));
+      const candidates = rawEls.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          el,
+          src: el.currentSrc || el.src || '',
+          isVideo: el.tagName.toLowerCase() === 'video',
+          width: rect.width || el.naturalWidth || el.videoWidth || 0,
+          height: rect.height || el.naturalHeight || el.videoHeight || 0
+        };
+      });
+      const picked = pickLargestMediaCandidate(candidates);
+      if (!picked || !picked.src) {
+        showToast(t.story.downloadBtnTitle, t.story.downloadError, 'error');
+        return;
+      }
+      const ext = picked.isVideo ? 'mp4' : 'jpg';
+      try {
+        await downloadMediaFromUrl(picked.src, `xenowa_status_${Date.now()}.${ext}`);
+        showToast(t.story.downloadBtnTitle, t.story.downloadStarted, 'online');
+      } catch {
+        showToast(t.story.downloadBtnTitle, t.story.downloadError, 'error');
+      }
+    };
+
+    document.body.appendChild(btn);
+  }
+
+  // ========================================================
+  // Voice Notes: Real Speed Control (1x-3x) + Download
+  // ========================================================
+  function scanVoiceNotes() {
+    if (!settings.enhanceVoiceNotes) return;
+
+    const t = getI18n();
+    const defaultSpeed = VALID_VN_SPEEDS.includes(Number(settings.defaultVnSpeed))
+      ? Number(settings.defaultVnSpeed)
+      : 1;
+
+    document.querySelectorAll('audio').forEach((audio) => {
+      const container = audio.closest('div[data-testid="audio-player"]') || audio.parentElement;
+      if (!container || container.dataset.rkVnEnhanced) return;
+      container.dataset.rkVnEnhanced = 'true';
+
+      audio.dataset.rkTargetSpeed = String(defaultSpeed);
+      audio.playbackRate = defaultSpeed;
+
+      // Re-apply chosen speed if WhatsApp Web resets playbackRate when starting playback
+      audio.addEventListener('play', () => {
+        const desired = Number(audio.dataset.rkTargetSpeed) || 1;
+        if (Math.abs(audio.playbackRate - desired) > 0.01) {
+          audio.playbackRate = desired;
+        }
+      });
+
+      const wrap = document.createElement('span');
+      wrap.className = 'rk-vn-controls';
+
+      const speedBtn = document.createElement('button');
+      speedBtn.type = 'button';
+      speedBtn.className = `rk-vn-speed-btn ${defaultSpeed > 1 ? 'boosted' : ''}`;
+      speedBtn.title = t.voiceNote.speedTitle;
+      speedBtn.textContent = `${defaultSpeed}x`;
+
+      speedBtn.onclick = (e) => {
+        e.stopPropagation();
+        const current = Number(audio.dataset.rkTargetSpeed) || Number(audio.playbackRate) || 1;
+        const idx = VALID_VN_SPEEDS.findIndex((s) => Math.abs(s - current) < 0.05);
+        const nextSpeed = VALID_VN_SPEEDS[(idx + 1) % VALID_VN_SPEEDS.length];
+        audio.dataset.rkTargetSpeed = String(nextSpeed);
+        audio.playbackRate = nextSpeed;
+        speedBtn.textContent = `${nextSpeed}x`;
+        speedBtn.classList.toggle('boosted', nextSpeed > 1);
+      };
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'rk-vn-download-btn';
+      dlBtn.title = t.voiceNote.downloadTitle;
+      dlBtn.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
+
+      dlBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const src = audio.currentSrc || audio.src;
+        if (!src) {
+          showToast(t.voiceNote.downloadTitle, t.voiceNote.downloadError, 'error');
+          return;
+        }
+        try {
+          await downloadMediaFromUrl(src, `xenowa_voicenote_${Date.now()}.ogg`);
+        } catch {
+          showToast(t.voiceNote.downloadTitle, t.voiceNote.downloadError, 'error');
+        }
+      };
+
+      wrap.appendChild(speedBtn);
+      wrap.appendChild(dlBtn);
+      container.appendChild(wrap);
+    });
+  }
+
+  // ========================================================
+  // View-Once Detector (Strict Selectors, Zero False Positives)
+  // ========================================================
+  function scanViewOnceMessages() {
+    if (!settings.unlockViewOnce) return;
+
+    document.querySelectorAll('#main div[data-testid="msg-container"]').forEach((container) => {
+      if (container.dataset.rkVoProcessed) return;
+
+      const isViewOnce = Boolean(
+        container.querySelector('span[data-icon="view-once"]') ||
+        container.querySelector('span[data-icon="view-once-viewed"]') ||
+        container.querySelector('div[aria-label*="View Once" i]') ||
+        container.querySelector('div[aria-label*="Sekali Lihat" i]')
+      );
+
+      if (!isViewOnce) return;
+      container.dataset.rkVoProcessed = 'true';
+
+      const t = getI18n();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rk-vo-button';
+      btn.innerHTML = `
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+          <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>
+        </svg>
+        <span>${escapeHtml(t.vo.replayBtn)}</span>
+      `;
+
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        // Query live DOM at click time instead of stale initial capture
+        const liveVideo = container.querySelector('video[src]');
+        const liveImg = container.querySelector('img[src]');
+        const src = liveVideo?.src || liveImg?.src || '';
+        openMediaLightbox(src, Boolean(liveVideo));
+      };
+
+      container.appendChild(btn);
+    });
+  }
+
+  function openMediaLightbox(src, isVideo = false) {
+    const t = getI18n();
+    if (!src) {
+      showToast(t.vo.modalTitle, t.vo.unavailableNotice, 'warn', { duration: 5000 });
+      return;
+    }
 
     const backdrop = document.createElement('div');
-    backdrop.id = 'xenowaSettingsModal';
-    backdrop.className = 'rk-modal-backdrop';
+    backdrop.className = 'rk-vo-modal-backdrop';
+    const mediaIsVideo = isVideo || src.includes('.mp4');
 
     backdrop.innerHTML = `
-      <div class="rk-modal-card">
-        <!-- Header -->
-        <div class="rk-modal-header">
-          <div class="rk-modal-title">
-            <img src="${XENOWA_LOGO_B64}" alt="XenoWA">
-            <span>${t.title}</span>
-          </div>
-          <div class="xenowa-header-actions">
-            <div class="xenowa-lang-switch">
-              <button class="xenowa-lang-btn ${currentLang === 'id' ? 'active' : ''}" data-lang="id">ID</button>
-              <button class="xenowa-lang-btn ${currentLang === 'en' ? 'active' : ''}" data-lang="en">EN</button>
-            </div>
-            <button class="rk-close-btn" id="rkCloseModalBtn" aria-label="Close">✕</button>
-          </div>
+      <div class="rk-vo-modal-card" role="dialog" aria-modal="true">
+        <div class="rk-vo-modal-header">
+          <div class="rk-vo-modal-title">${escapeHtml(t.vo.modalTitle)}</div>
+          <button type="button" class="rk-close-btn" id="rkCloseLightbox" aria-label="${escapeHtml(t.close)}">&times;</button>
         </div>
-
-        <!-- Clean Flat Tabs (6 Core Tabs) -->
-        <div class="rk-modal-tabs">
-          <button class="rk-tab-button ${targetTabId === 'featuresTab' ? 'active' : ''}" data-tab="featuresTab">
-            ${t.tabs.general}
-          </button>
-          <button class="rk-tab-button ${targetTabId === 'autotextTab' ? 'active' : ''}" data-tab="autotextTab">
-            ${t.tabs.autotext}
-          </button>
-          <button class="rk-tab-button ${targetTabId === 'blastTab' ? 'active' : ''}" data-tab="blastTab">
-            ${t.tabs.blast}
-          </button>
-          <button class="rk-tab-button ${targetTabId === 'checkerTab' ? 'active' : ''}" data-tab="checkerTab">
-            ${t.tabs.checker}
-          </button>
-          <button class="rk-tab-button ${targetTabId === 'autoReplyTab' ? 'active' : ''}" data-tab="autoReplyTab">
-            ${t.tabs.autoReply}
-          </button>
-          <button class="rk-tab-button ${targetTabId === 'exportTab' ? 'active' : ''}" data-tab="exportTab">
-            ${t.tabs.export}
-          </button>
+        <div class="rk-vo-media-body">
+          ${mediaIsVideo
+            ? `<video src="${escapeHtml(src)}" controls autoplay class="rk-vo-media"></video>`
+            : `<img src="${escapeHtml(src)}" class="rk-vo-media" alt="${escapeHtml(t.vo.modalTitle)}">`
+          }
         </div>
-
-        <!-- Modal Body -->
-        <div class="rk-modal-body">
-          <!-- TAB 1: General Features & Config -->
-          <div class="rk-tab-pane ${targetTabId === 'featuresTab' ? 'active' : ''}" id="featuresTab">
-            <!-- Direct Chat Section -->
-            <div class="xenowa-group-title" id="rkDirectChatGroupTitle">${t.sections.directChat}</div>
-            <div class="xenowa-direct-chat-box">
-              <input type="tel" id="rkDirectPhoneInput" class="xenowa-direct-chat-input" placeholder="${t.directChat.placeholder}">
-              <button class="xenowa-direct-chat-btn" id="rkStartDirectChatBtn">${t.directChat.button}</button>
-            </div>
-
-            <!-- Status & Stories Section -->
-            <div class="xenowa-group-title" id="rkStatusStoriesGroupTitle">${t.sections.statusStories}</div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkIncognitoStatusName">${t.features.incognitoStatus.title}</div>
-                <div class="xenowa-setting-desc" id="rkIncognitoStatusDesc">${t.features.incognitoStatus.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleIncognitoStatus" ${settings.incognitoStatus ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkStoryDownloadName">${t.features.storyDownload.title}</div>
-                <div class="xenowa-setting-desc" id="rkStoryDownloadDesc">${t.features.storyDownload.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleStoryDownload" ${settings.enableStoryDownload ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <!-- Privacy & Security Section -->
-            <div class="xenowa-group-title" id="rkPrivacySecurityGroupTitle">${t.sections.privacySecurity}</div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkViewOnceName">${t.features.viewOnce.title}</div>
-                <div class="xenowa-setting-desc" id="rkViewOnceDesc">${t.features.viewOnce.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleViewOnce" ${settings.unlockViewOnce ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkPrivacyBlurName">${t.features.privacyBlur.title}</div>
-                <div class="xenowa-setting-desc" id="rkPrivacyBlurDesc">${t.features.privacyBlur.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleBlurMessages" ${settings.blurMessages ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkPinLockName">${t.security.autoLockTitle}</div>
-                <div class="xenowa-setting-desc" id="rkPinLockDesc">${t.security.autoLockDesc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkTogglePinLock" ${settings.pinLockEnabled ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div style="display:flex; justify-content:space-between; align-items:center; padding: 8px 4px 14px 4px; border-bottom: 1px solid rgba(134, 150, 160, 0.12); gap: 10px;">
-              <button class="rk-btn-secondary" id="rkConfigurePinBtn" style="flex:1;">${t.security.changePin}</button>
-              <button class="rk-btn-primary" id="rkLockNowBtn" style="flex:1;">${t.security.lockNow}</button>
-            </div>
-
-            <!-- Productivity Section -->
-            <div class="xenowa-group-title" id="rkProductivityGroupTitle">${t.sections.productivity}</div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkQuickRepliesName">${t.features.quickReplies.title}</div>
-                <div class="xenowa-setting-desc" id="rkQuickRepliesDesc">${t.features.quickReplies.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleQuickReplies" ${settings.enableQuickReplies ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkVoiceNotesName">${t.features.voiceNotes.title}</div>
-                <div class="xenowa-setting-desc" id="rkVoiceNotesDesc">${t.features.voiceNotes.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleVoiceNotes" ${settings.enhanceVoiceNotes ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkChatFiltersName">${t.features.chatFilters.title}</div>
-                <div class="xenowa-setting-desc" id="rkChatFiltersDesc">${t.features.chatFilters.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleChatFilters" ${settings.enableChatFilters ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div class="xenowa-setting-item">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkSyntaxHighlightName">${t.features.syntaxHighlight.title}</div>
-                <div class="xenowa-setting-desc" id="rkSyntaxHighlightDesc">${t.features.syntaxHighlight.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleSyntax" ${settings.enableSyntaxHighlight ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <!-- Backup & Restore Section -->
-            <div class="xenowa-group-title" id="rkBackupGroupTitle">${t.sections.backup}</div>
-            <div style="background-color: #111b21; border: 1px solid rgba(134, 150, 160, 0.15); border-radius: 8px; padding: 14px; margin-bottom: 14px;">
-              <div style="font-size: 12.5px; color: #8696a0; margin-bottom: 12px; line-height: 1.4;" id="rkBackupDesc">${t.backup.desc}</div>
-              <div style="display:flex; gap:10px;">
-                <button class="rk-btn-secondary" id="rkBackupSettingsBtn" style="flex:1;">${t.backup.backupBtn}</button>
-                <button class="rk-btn-secondary" id="rkRestoreSettingsBtn" style="flex:1;">${t.backup.restoreBtn}</button>
-                <input type="file" id="rkRestoreFileInput" accept=".json" style="display:none;">
-              </div>
-            </div>
-
-            <!-- Storage & Cache Section -->
-            <div class="xenowa-group-title" id="rkStorageGroupTitle">${t.sections.storage}</div>
-            <div style="background-color: #111b21; border: 1px solid rgba(134, 150, 160, 0.15); border-radius: 8px; padding: 14px;">
-              <div style="font-size: 12.5px; color: #8696a0; margin-bottom: 12px; line-height: 1.4;" id="rkStorageDesc">${t.storage.desc}</div>
-              <button class="rk-btn-secondary" id="rkClearCacheBtn" style="width:100%; justify-content:center;">${t.storage.clearBtn}</button>
-            </div>
-          </div>
-
-          <!-- TAB 2: Autotext Management -->
-          <div class="rk-tab-pane ${targetTabId === 'autotextTab' ? 'active' : ''}" id="autotextTab">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-              <div style="font-size: 13px; color: #8696a0;">
-                <span id="rkAutotextCountLabel">${t.autotext.total}: </span><strong id="rkAutotextCount" style="color:#e9edef;">0</strong>
-              </div>
-              <div style="display:flex; gap:8px;">
-                <button class="rk-btn-secondary" id="rkResetAutotextBtn">${t.autotext.reset}</button>
-                <button class="rk-btn-primary" id="rkAddNewAutotextBtn">${t.autotext.addNew}</button>
-              </div>
-            </div>
-
-            <!-- Autotext Form Card -->
-            <div class="rk-autotext-editor-card" id="rkAutotextFormCard" style="display: none;">
-              <div style="font-weight: 600; font-size: 13.5px; margin-bottom: 12px;" id="rkFormTitle">
-                ${t.autotext.addTitle}
-              </div>
-              <input type="hidden" id="rkEditAutotextId">
-              <div class="rk-input-group">
-                <label id="rkTriggerLabel">${t.autotext.triggerLabel}</label>
-                <input type="text" id="rkInputTrigger" class="rk-text-input" placeholder="${currentLang === 'id' ? '/contoh' : '/example'}">
-              </div>
-              <div class="rk-input-group">
-                <label id="rkTextLabel">${t.autotext.textLabel}</label>
-                <textarea id="rkInputText" class="rk-text-input" style="height: 70px; resize: vertical;" placeholder="${currentLang === 'id' ? 'Tulis pesan template...' : 'Write template message...'}"></textarea>
-              </div>
-              <div style="display: flex; justify-content: flex-end; gap: 8px;">
-                <button class="rk-btn-secondary" id="rkCancelAutotextBtn">${t.autotext.cancel}</button>
-                <button class="rk-btn-primary" id="rkSaveAutotextBtn">${t.autotext.save}</button>
-              </div>
-            </div>
-
-            <!-- Autotext List -->
-            <div class="rk-autotext-list" id="rkAutotextListContainer"></div>
-          </div>
-
-          <!-- TAB 3: Bulk Message Dispatcher -->
-          <div class="rk-tab-pane ${targetTabId === 'blastTab' ? 'active' : ''}" id="blastTab">
-            <div class="rk-blast-banner">
-              <div class="rk-blast-banner-title">${t.blast.guardTitle}</div>
-              <div class="rk-blast-banner-desc">${t.blast.guardDesc}</div>
-            </div>
-
-            <div class="rk-input-group">
-              <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-                <label style="margin: 0;" id="rkBlastNumbersLabel">${t.blast.numbersLabel}</label>
-                <span style="font-size: 12px; color: #8696a0;" id="rkBlastDetectedCount">0 ${t.blast.numbersCount}</span>
-              </div>
-              <textarea id="rkBlastNumbers" class="rk-text-input" style="height: 100px; resize: vertical;" placeholder="${t.blast.numbersPlaceholder}"></textarea>
-            </div>
-
-            <div class="rk-input-group">
-              <label id="rkBlastMessageLabel">${t.blast.messageLabel}</label>
-              <textarea id="rkBlastMessage" class="rk-text-input" style="height: 90px; resize: vertical;" placeholder="${t.blast.messagePlaceholder}"></textarea>
-              <div style="font-size: 11.5px; color: #8696a0; margin-top: 4px;">${t.blast.spintaxHint} | {nomor} / {number}</div>
-            </div>
-
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;">
-              <div class="rk-input-group" style="margin: 0;">
-                <label id="rkBlastMinDelayLabel">${t.blast.minDelay}</label>
-                <input type="number" id="rkBlastMinDelay" class="rk-text-input" value="${settings.blastMinDelay || 6}" min="2" max="60">
-              </div>
-              <div class="rk-input-group" style="margin: 0;">
-                <label id="rkBlastMaxDelayLabel">${t.blast.maxDelay}</label>
-                <input type="number" id="rkBlastMaxDelay" class="rk-text-input" value="${settings.blastMaxDelay || 12}" min="3" max="120">
-              </div>
-            </div>
-
-            <div class="rk-blast-status-box">
-              <div class="rk-blast-status-row">
-                <span id="rkBlastStatusText">${t.blast.statusReady}</span>
-                <span id="rkBlastProgressText">0 / 0 (0%)</span>
-              </div>
-              <div class="rk-progress-bar">
-                <div class="rk-progress-fill" id="rkBlastProgressFill" style="width: 0%;"></div>
-              </div>
-            </div>
-
-            <div class="rk-console-box" id="rkBlastConsole">
-              <div class="rk-console-line info">[${new Date().toLocaleTimeString()}] ${t.blast.readyLog}</div>
-            </div>
-
-            <div style="display: flex; gap: 8px; margin-top: 14px;">
-              <button class="rk-btn-primary" id="rkStartBlastBtn" style="flex: 2;">${t.blast.startBtn}</button>
-              <button class="rk-btn-secondary" id="rkPauseBlastBtn" style="flex: 1; display: none;">${t.blast.pauseBtn}</button>
-              <button class="rk-btn-secondary" id="rkStopBlastBtn" style="flex: 1; display: none; color: #ea4335; border-color: rgba(234, 67, 53, 0.3);">${t.blast.stopBtn}</button>
-            </div>
-          </div>
-
-          <!-- TAB 4: Bulk WhatsApp Number Checker -->
-          <div class="rk-tab-pane ${targetTabId === 'checkerTab' ? 'active' : ''}" id="checkerTab">
-            <div class="rk-blast-banner">
-              <div class="rk-blast-banner-title">${t.checker.title}</div>
-              <div class="rk-blast-banner-desc">${t.checker.desc}</div>
-            </div>
-
-            <div class="rk-input-group">
-              <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-                <label style="margin: 0;" id="rkCheckerInputLabel">${t.checker.inputLabel}</label>
-                <span style="font-size: 12px; color: #8696a0;" id="rkCheckerDetectedCount">0 ${t.checker.inputCount}</span>
-              </div>
-              <textarea id="rkCheckerInputNumbers" class="rk-text-input" style="height: 100px; resize: vertical;" placeholder="${t.checker.inputPlaceholder}"></textarea>
-            </div>
-
-            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 12px;">
-              <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
-                <label style="font-size: 12.5px; color: #8696a0; margin: 0; white-space: nowrap;" id="rkCheckerDelayLabel">${t.checker.delayLabel}:</label>
-                <input type="number" id="rkCheckerDelay" class="rk-text-input" value="${settings.checkerDelay || 2}" min="1" max="10" style="width: 70px;">
-              </div>
-              <div style="display: flex; gap: 8px;">
-                <button class="rk-btn-primary" id="rkStartCheckerBtn">${t.checker.startBtn}</button>
-                <button class="rk-btn-secondary" id="rkPauseCheckerBtn" style="display: none;">${t.checker.pauseBtn}</button>
-                <button class="rk-btn-secondary" id="rkStopCheckerBtn" style="display: none; color: #ea4335; border-color: rgba(234, 67, 53, 0.3);">${t.checker.stopBtn}</button>
-              </div>
-            </div>
-
-            <div class="rk-blast-status-box">
-              <div class="rk-blast-status-row">
-                <span id="rkCheckerStatusText">${t.checker.statusReady}</span>
-                <span id="rkCheckerProgressText">0 / 0 (0%)</span>
-              </div>
-              <div class="rk-progress-bar">
-                <div class="rk-progress-fill" id="rkCheckerProgressFill" style="width: 0%;"></div>
-              </div>
-            </div>
-
-            <div class="rk-console-box" id="rkCheckerConsole" style="height: 85px;">
-              <div class="rk-console-line info">[${new Date().toLocaleTimeString()}] ${t.checker.statusReady}</div>
-            </div>
-
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px;">
-              <div class="rk-checker-result-card">
-                <div class="rk-checker-card-header">
-                  <span id="rkCheckerValidLabel">${t.checker.validLabel}</span>
-                  <span class="rk-checker-badge valid" id="rkCheckerValidCountBadge">0</span>
-                </div>
-                <textarea id="rkCheckerValidOutput" class="rk-checker-result-textarea" readonly placeholder="628123456789..."></textarea>
-                <div style="display: flex; gap: 6px; margin-top: 8px;">
-                  <button class="rk-btn-secondary" id="rkCopyValidBtn" style="flex: 1; font-size: 11px; padding: 5px 8px;">${t.checker.copyValidBtn}</button>
-                  <button class="rk-btn-primary" id="rkSendValidToBlastBtn" style="flex: 1; font-size: 11px; padding: 5px 8px;">${t.checker.sendToBlastBtn}</button>
-                </div>
-              </div>
-
-              <div class="rk-checker-result-card">
-                <div class="rk-checker-card-header">
-                  <span id="rkCheckerInvalidLabel">${t.checker.invalidLabel}</span>
-                  <span class="rk-checker-badge invalid" id="rkCheckerInvalidCountBadge">0</span>
-                </div>
-                <textarea id="rkCheckerInvalidOutput" class="rk-checker-result-textarea" readonly placeholder="628999999999..."></textarea>
-                <div style="margin-top: 8px;">
-                  <button class="rk-btn-secondary" id="rkCopyInvalidBtn" style="width: 100%; font-size: 11px; padding: 5px 8px;">${currentLang === 'id' ? 'Salin Nomor Invalid' : 'Copy Invalid Numbers'}</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 5: Keyword Auto-Responder -->
-          <div class="rk-tab-pane ${targetTabId === 'autoReplyTab' ? 'active' : ''}" id="autoReplyTab">
-            <div class="xenowa-setting-item" style="margin-bottom: 14px;">
-              <div class="xenowa-setting-info">
-                <div class="xenowa-setting-name" id="rkAutoReplySwitchName">${t.autoReply.enableSwitch}</div>
-                <div class="xenowa-setting-desc" id="rkAutoReplySwitchDesc">${t.autoReply.desc}</div>
-              </div>
-              <label class="rk-switch">
-                <input type="checkbox" id="rkToggleAutoResponder" ${settings.enableAutoResponder ? 'checked' : ''}>
-                <span class="rk-slider"></span>
-              </label>
-            </div>
-
-            <div style="display:flex; align-items:center; justify-content:space-between; background-color:#111b21; border:1px solid rgba(134,150,160,0.15); border-radius:8px; padding:10px 14px; margin-bottom:14px;">
-              <div>
-                <div style="font-size:13px; font-weight:600; color:#e9edef;" id="rkAutoReplyCooldownLabel">${t.autoReply.cooldownLabel}</div>
-                <div style="font-size:12px; color:#8696a0;" id="rkAutoReplyCooldownDesc">${t.autoReply.cooldownDesc}</div>
-              </div>
-              <input type="number" id="rkAutoReplyCooldown" class="rk-text-input" value="${settings.autoResponderCooldown || 5}" min="1" max="60" style="width:70px; text-align:center;">
-            </div>
-
-            <!-- Add New Rule Form -->
-            <div class="rk-autoreply-form">
-              <div style="font-weight:600; font-size:13.5px; margin-bottom:10px; color:#e9edef;" id="rkAutoReplyFormTitle">${t.autoReply.addNewTitle}</div>
-              <input type="hidden" id="rkEditRuleId">
-              <div style="display:grid; grid-template-columns: 2fr 1.5fr; gap:10px; margin-bottom:10px;">
-                <div class="rk-input-group" style="margin:0;">
-                  <label id="rkAutoReplyKeywordLabel">${t.autoReply.keywordLabel}</label>
-                  <input type="text" id="rkInputRuleKeyword" class="rk-text-input" placeholder="${t.autoReply.keywordPlaceholder}">
-                </div>
-                <div class="rk-input-group" style="margin:0;">
-                  <label id="rkAutoReplyMatchTypeLabel">${t.autoReply.matchTypeLabel}</label>
-                  <select id="rkSelectRuleMatchType" class="rk-text-input" style="height:36px; padding:6px 10px;">
-                    <option value="contains">${t.autoReply.matchContains}</option>
-                    <option value="exact">${t.autoReply.matchExact}</option>
-                  </select>
-                </div>
-              </div>
-              <div class="rk-input-group">
-                <label id="rkAutoReplyReplyTextLabel">${t.autoReply.replyTextLabel}</label>
-                <textarea id="rkInputRuleReplyText" class="rk-text-input" style="height:70px; resize:vertical;" placeholder="${t.autoReply.replyPlaceholder}"></textarea>
-              </div>
-              <div style="display:flex; justify-content:flex-end; gap:8px;">
-                <button class="rk-btn-secondary" id="rkCancelRuleBtn" style="display:none;">${t.autotext.cancel}</button>
-                <button class="rk-btn-primary" id="rkSaveRuleBtn">${t.autoReply.saveRuleBtn}</button>
-              </div>
-            </div>
-
-            <!-- Active Rules Header & List -->
-            <div style="font-weight:600; font-size:13px; color:#8696a0; margin-bottom:8px; text-transform:uppercase; letter-spacing:0.5px;" id="rkAutoReplyActiveRulesTitle">
-              ${t.autoReply.activeRulesTitle}
-            </div>
-            <div class="rk-autoreply-list" id="rkAutoReplyListContainer"></div>
-          </div>
-
-          <!-- TAB 6: Contact & Group Exporter -->
-          <div class="rk-tab-pane ${targetTabId === 'exportTab' ? 'active' : ''}" id="exportTab">
-            <!-- Active Group Exporter -->
-            <div class="rk-export-card">
-              <div class="rk-export-title" id="rkExportGroupTitle">${t.export.groupTitle}</div>
-              <div class="rk-export-desc" id="rkExportGroupDesc">${t.export.groupDesc}</div>
-              <button class="rk-btn-primary" id="rkFetchGroupMembersBtn" style="width:100%; justify-content:center;">${t.export.fetchGroupBtn}</button>
-            </div>
-
-            <!-- Active Chat List Exporter -->
-            <div class="rk-export-card">
-              <div class="rk-export-title" id="rkExportChatTitle">${t.export.chatTitle}</div>
-              <div class="rk-export-desc" id="rkExportChatDesc">${t.export.chatDesc}</div>
-              <button class="rk-btn-secondary" id="rkFetchChatContactsBtn" style="width:100%; justify-content:center;">${t.export.fetchChatsBtn}</button>
-            </div>
-
-            <!-- Extracted Contacts Preview & Actions -->
-            <div id="rkExportResultsSection" style="display:none; background-color:#111b21; border:1px solid rgba(134,150,160,0.18); border-radius:8px; padding:14px;">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <div style="font-weight:600; font-size:13.5px; color:#e9edef;" id="rkExportResultsTitle">${currentLang === 'id' ? 'Hasil Ekstraksi Kontak' : 'Contact Extraction Results'}</div>
-                <span id="rkExportCountBadge" class="rk-checker-badge valid">0 Kontak</span>
-              </div>
-
-              <div class="rk-export-preview-box">
-                <table class="rk-export-preview-table">
-                  <thead>
-                    <tr>
-                      <th style="width:30px;">#</th>
-                      <th id="rkExportColName">${t.export.tableColName}</th>
-                      <th id="rkExportColPhone">${t.export.tableColPhone}</th>
-                      <th id="rkExportColRole">${t.export.tableColRole}</th>
-                    </tr>
-                  </thead>
-                  <tbody id="rkExportTableBody"></tbody>
-                </table>
-              </div>
-
-              <div class="rk-export-actions">
-                <button class="rk-btn-secondary" id="rkDownloadCsvBtn" style="flex:1;">${t.export.downloadCsvBtn}</button>
-                <button class="rk-btn-secondary" id="rkDownloadTxtBtn" style="flex:1;">${t.export.downloadTxtBtn}</button>
-                <button class="rk-btn-primary" id="rkExportToBlastBtn" style="flex:1;">${t.export.sendToBlastBtn}</button>
-                <button class="rk-btn-primary" id="rkExportToCheckerBtn" style="flex:1;">${t.export.sendToCheckerBtn}</button>
-              </div>
-            </div>
-          </div>
+        <div class="rk-vo-modal-actions">
+          <button type="button" class="rk-btn-secondary" id="rkCloseLightboxBtn">${escapeHtml(t.vo.closeBtn)}</button>
+          <button type="button" class="rk-btn-primary" id="rkSaveMediaBtn">${escapeHtml(t.vo.saveBtn)}</button>
         </div>
       </div>
     `;
 
-    document.body.appendChild(backdrop);
-
-    // Event Bindings
-    backdrop.querySelector('#rkCloseModalBtn').onclick = () => backdrop.remove();
-    backdrop.onclick = (e) => {
-      if (e.target === backdrop) backdrop.remove();
-    };
-
-    // Tabs Switcher
-    backdrop.querySelectorAll('.rk-tab-button').forEach(btn => {
-      btn.onclick = () => {
-        backdrop.querySelectorAll('.rk-tab-button').forEach(b => b.classList.remove('active'));
-        backdrop.querySelectorAll('.rk-tab-pane').forEach(p => p.classList.remove('active'));
-        btn.classList.add('active');
-        const target = backdrop.querySelector(`#${btn.dataset.tab}`);
-        if (target) target.classList.add('active');
-      };
-    });
-
-    // Language Toggle
-    backdrop.querySelectorAll('.xenowa-lang-btn').forEach(btn => {
-      btn.onclick = () => setLanguage(btn.dataset.lang);
-    });
-
-    // Helper: Bind Checkbox
-    function bindToggle(selector, key, callback) {
-      const el = backdrop.querySelector(selector);
-      if (el) {
-        el.onchange = (e) => {
-          settings[key] = e.target.checked;
-          saveSettings();
-          if (callback) callback(e.target.checked);
-        };
-      }
-    }
-
-    // Direct Chat Trigger
-    const directBtn = backdrop.querySelector('#rkStartDirectChatBtn');
-    const directInput = backdrop.querySelector('#rkDirectPhoneInput');
-    if (directBtn && directInput) {
-      directBtn.onclick = () => {
-        const phone = directInput.value.trim();
-        if (phone) {
-          backdrop.remove();
-          openChatForPhone(phone);
-        }
-      };
-      directInput.onkeydown = (e) => {
-        if (e.key === 'Enter') directBtn.click();
-      };
-    }
-
-    // Feature Toggles
-    bindToggle('#rkToggleIncognitoStatus', 'incognitoStatus');
-    bindToggle('#rkToggleStoryDownload', 'enableStoryDownload');
-    bindToggle('#rkToggleVoiceNotes', 'enhanceVoiceNotes');
-    bindToggle('#rkToggleChatFilters', 'enableChatFilters', (checked) => {
-      const bar = document.getElementById('xenowaChatFiltersBar');
-      if (bar) bar.style.display = checked ? 'flex' : 'none';
-    });
-    bindToggle('#rkToggleViewOnce', 'unlockViewOnce');
-    bindToggle('#rkToggleQuickReplies', 'enableQuickReplies');
-    bindToggle('#rkToggleSyntax', 'enableSyntaxHighlight');
-    bindToggle('#rkToggleBlurMessages', 'blurMessages', (checked) => {
-      settings.blurContacts = checked;
-      settings.blurMedia = checked;
-      saveSettings();
-    });
-    bindToggle('#rkTogglePinLock', 'pinLockEnabled');
-
-    // PIN Lock Actions
-    backdrop.querySelector('#rkLockNowBtn').onclick = () => {
+    const close = () => {
+      window.removeEventListener('keydown', onEsc);
       backdrop.remove();
-      lockApp();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') close();
     };
 
-    backdrop.querySelector('#rkConfigurePinBtn').onclick = () => {
-      openChangePinDialog();
+    window.addEventListener('keydown', onEsc);
+    backdrop.querySelector('#rkCloseLightbox').onclick = close;
+    backdrop.querySelector('#rkCloseLightboxBtn').onclick = close;
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) close();
     };
-
-    // Backup & Restore Actions
-    backdrop.querySelector('#rkBackupSettingsBtn').onclick = () => {
-      const backupData = {
-        app: 'XenoWA',
-        version: '1.0.0',
-        exportedAt: new Date().toISOString(),
-        settings: settings,
-        language: currentLang
-      };
-      const jsonStr = JSON.stringify(backupData, null, 2);
-      const dateStr = new Date().toISOString().split('T')[0];
-      downloadFile(jsonStr, `xenowa-backup-${dateStr}.json`, 'application/json');
-      showToast(t.backup.title, t.backup.backupToast, 'online');
-    };
-
-    const restoreFileInput = backdrop.querySelector('#rkRestoreFileInput');
-    backdrop.querySelector('#rkRestoreSettingsBtn').onclick = () => {
-      restoreFileInput.click();
-    };
-
-    restoreFileInput.onchange = (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        try {
-          const parsed = JSON.parse(event.target.result);
-          if (parsed.settings) {
-            settings = { ...DEFAULT_SETTINGS, ...parsed.settings };
-            saveSettings();
-            if (parsed.language) setLanguage(parsed.language);
-            showToast(t.backup.title, t.backup.restoreToast, 'online');
-            backdrop.remove();
-            openSettingsModal('featuresTab');
-          }
-        } catch (err) {
-          alert(currentLang === 'id' ? 'Format berkas cadangan JSON tidak valid.' : 'Invalid JSON backup file format.');
-        }
-      };
-      reader.readAsText(file);
-    };
-
-    // Cache Cleaner Action
-    backdrop.querySelector('#rkClearCacheBtn').onclick = async (e) => {
-      const btn = e.target;
-      const originalText = btn.textContent;
-      btn.textContent = 'Membersihkan...';
-      btn.disabled = true;
+    backdrop.querySelector('#rkSaveMediaBtn').onclick = async () => {
       try {
-        if (window.electronAPI && window.electronAPI.clearCache) {
-          await window.electronAPI.clearCache();
-        }
-        showToast(t.storage.title, t.storage.clearToast, 'online');
-      } catch (err) {
-        showToast(t.storage.title, currentLang === 'id' ? 'Gagal membersihkan cache.' : 'Failed to clear cache.', 'revoked');
-      } finally {
-        btn.textContent = originalText;
-        btn.disabled = false;
+        await downloadMediaFromUrl(src, `xenowa_view_once_${Date.now()}.${mediaIsVideo ? 'mp4' : 'jpg'}`);
+      } catch {
+        showToast(t.vo.modalTitle, t.vo.unavailableNotice, 'error');
       }
     };
 
-    // Autotext Render & Actions
-    renderAutotextList(backdrop);
+    document.body.appendChild(backdrop);
+  }
 
+  // ========================================================
+  // Single-Pass Syntax Highlighter (Message Bubbles Only)
+  // ========================================================
+  function highlightCodeBlocks() {
+    if (!settings.enableSyntaxHighlight) return;
+
+    const t = getI18n();
+    document.querySelectorAll('#main div[data-testid="msg-container"] pre, #main div[data-testid="msg-container"] code').forEach((el) => {
+      if (el.dataset.rkHighlighted) return;
+      if (el.closest('footer') || el.isContentEditable) return;
+      el.dataset.rkHighlighted = 'true';
+
+      const rawCode = el.innerText || el.textContent || '';
+      if (!rawCode.trim()) return;
+
+      const isBlock = isBlockCodeElement(el.tagName, rawCode);
+      el.classList.add(isBlock ? 'rk-code-block' : 'rk-code-inline');
+      el.innerHTML = applySyntaxColoring(rawCode);
+
+      if (isBlock && rawCode.length > 10) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'rk-copy-code-btn';
+        copyBtn.textContent = t.codeBlock.copy;
+        copyBtn.onclick = async (e) => {
+          e.stopPropagation();
+          await copyToClipboard(rawCode);
+          copyBtn.textContent = getI18n().codeBlock.copied;
+          setTimeout(() => { copyBtn.textContent = getI18n().codeBlock.copy; }, 1400);
+        };
+        el.appendChild(copyBtn);
+      }
+    });
+  }
+
+  // ========================================================
+  // Auto-Responder Engine (Safe History & Group Guard)
+  // ========================================================
+  function getActiveChatHeaderTitle() {
+    const header = document.querySelector('#main header');
+    const titleEl = header ? (header.querySelector('span[title]') || header.querySelector('span[dir="auto"]')) : null;
+    return titleEl ? (titleEl.title || titleEl.textContent || '').trim() : '';
+  }
+
+  function isActiveChatGroup() {
+    const header = document.querySelector('#main header');
+    if (!header) return false;
+    return Boolean(
+      header.querySelector('span[data-icon="default-group"]') ||
+      header.querySelector('span[data-testid="default-group"]') ||
+      header.querySelector('span[data-icon="community-group"]') ||
+      (header.textContent && /\b(peserta|participants|members|anggota|klik di sini untuk info grup|click here for group info)\b/i.test(header.textContent))
+    );
+  }
+
+  function markExistingMessagesSeen() {
+    document.querySelectorAll('#main .message-in').forEach((el) => {
+      el.dataset.rkAutoSeen = 'true';
+    });
+  }
+
+  function pruneCooldownMap(cooldownMs) {
+    const now = Date.now();
+    for (const [key, ts] of autoReplyCooldownMap.entries()) {
+      if (now - ts > cooldownMs) {
+        autoReplyCooldownMap.delete(key);
+      }
+    }
+  }
+
+  function initAutoResponderEngine() {
+    if (window.__XENOWA_AR_BOUND) return;
+    window.__XENOWA_AR_BOUND = true;
+
+    lastActiveChatTitle = getActiveChatHeaderTitle();
+    markExistingMessagesSeen();
+
+    const observer = new MutationObserver((mutations) => {
+      // Detect active chat switch and suppress history replay
+      const activeTitle = getActiveChatHeaderTitle();
+      if (activeTitle && activeTitle !== lastActiveChatTitle) {
+        lastActiveChatTitle = activeTitle;
+        chatSwitchGraceUntil = Date.now() + 1800;
+        markExistingMessagesSeen();
+        return;
+      }
+
+      if (!settings.enableAutoResponder) return;
+      if (isBlastRunning || isCheckerRunning) return;
+      if (Date.now() < chatSwitchGraceUntil) {
+        markExistingMessagesSeen();
+        return;
+      }
+      if (!settings.autoReplyRules || settings.autoReplyRules.length === 0) return;
+      if (settings.autoResponderIgnoreGroups && isActiveChatGroup()) return;
+
+      const cooldownMs = (Number(settings.autoResponderCooldown) || 5) * 60 * 1000;
+      if (autoReplyCooldownMap.size > 200) pruneCooldownMap(cooldownMs);
+
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+
+          const incomingNodes = [];
+          if (node.classList?.contains('message-in')) {
+            incomingNodes.push(node);
+          } else if (node.querySelectorAll) {
+            node.querySelectorAll('.message-in').forEach((el) => incomingNodes.push(el));
+          }
+
+          for (const msgEl of incomingNodes) {
+            if (msgEl.dataset.rkAutoSeen || msgEl.classList.contains('message-out')) continue;
+            msgEl.dataset.rkAutoSeen = 'true';
+
+            // Avoid matching quoted reply text inside message bubbles
+            const textCandidates = Array.from(msgEl.querySelectorAll('.selectable-text'))
+              .filter((el) => !el.closest('[data-testid="quoted-message"]'));
+            const textEl = textCandidates[textCandidates.length - 1];
+            if (!textEl) continue;
+
+            const text = (textEl.innerText || textEl.textContent || '').trim();
+            if (!text) continue;
+
+            const matchedRule = matchAutoReplyRule(text, settings.autoReplyRules);
+            if (!matchedRule) continue;
+
+            const targetChatTitle = activeTitle;
+            const contactKey = targetChatTitle || 'active_chat';
+            const cooldownKey = `${contactKey}_${matchedRule.id}`;
+            const lastTime = autoReplyCooldownMap.get(cooldownKey) || 0;
+            if (Date.now() - lastTime < cooldownMs) continue;
+
+            autoReplyCooldownMap.set(cooldownKey, Date.now());
+            const replyText = formatTemplate(resolveSpintax(matchedRule.replyText));
+
+            setTimeout(async () => {
+              if (!settings.enableAutoResponder || isBlastRunning || isCheckerRunning) return;
+              // Abort if user switched chats during the delay window
+              const currentTitle = getActiveChatHeaderTitle();
+              if (targetChatTitle && currentTitle !== targetChatTitle) return;
+              if (settings.autoResponderIgnoreGroups && isActiveChatGroup()) return;
+
+              const inputEl = document.querySelector('#main footer div[contenteditable="true"]') ||
+                              document.querySelector('#main footer div[role="textbox"]');
+              if (!inputEl) return;
+
+              // Protect unsent user draft: never append/overwrite existing text in composer
+              const existingDraft = (inputEl.innerText || inputEl.textContent || '').trim();
+              if (existingDraft.length > 0) {
+                showToast(getI18n().autoReply.title, getI18n().autoReply.skipDraftToast, 'warn');
+                return;
+              }
+
+              try {
+                await typeComposerText(inputEl, replyText);
+                await sleep(250);
+                // Double-check active chat one last time before pressing send
+                if (targetChatTitle && getActiveChatHeaderTitle() !== targetChatTitle) return;
+                triggerComposerSend(inputEl);
+
+                // Track local hit stats for this rule
+                const ruleObj = (settings.autoReplyRules || []).find((r) => r.id === matchedRule.id);
+                if (ruleObj) {
+                  ruleObj.hits = (Number(ruleObj.hits) || 0) + 1;
+                  ruleObj.lastTriggeredAt = new Date().toISOString();
+                  saveSettings();
+                }
+
+                showToast(getI18n().autoReply.title, getI18n().autoReply.toastSent + matchedRule.keyword, 'online');
+              } catch {
+                // Ignore send errors if user switched chats
+              }
+            }, 900);
+          }
+        }
+      }
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // ========================================================
+  // Composer Typing Helper (Multi-Line Safe)
+  // ========================================================
+  async function typeComposerText(inputEl, text) {
+    inputEl.focus();
+    const lines = String(text || '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].length > 0) {
+        document.execCommand('insertText', false, lines[i]);
+      }
+      if (i < lines.length - 1) {
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true
+        }));
+        await sleep(30);
+      }
+    }
+  }
+
+  function triggerComposerSend(inputEl) {
+    const sendBtn = document.querySelector('#main footer button span[data-icon="send"]') ||
+                    document.querySelector('#main footer button[aria-label="Send" i]') ||
+                    document.querySelector('#main footer button[aria-label="Kirim" i]');
+    if (sendBtn) {
+      const target = sendBtn.closest('button') || sendBtn;
+      target.click();
+      return true;
+    }
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true
+    }));
+    return false;
+  }
+
+  // ========================================================
+  // Branding Engine (Title & Favicon Without Thrashing)
+  // ========================================================
+  function rebrandWhatsAppUI() {
+    const profileName = getProfileName();
+    if (!document.title.includes('XenoWA') || !document.title.includes(profileName)) {
+      const unreadMatch = document.title.match(/^\((\d+)\)/);
+      document.title = unreadMatch
+        ? `(${unreadMatch[1]}) XenoWA - ${profileName}`
+        : `XenoWA - ${profileName}`;
+    }
+
+    if (LOGO_SRC && !lastAppliedFavicon) {
+      try {
+        const links = document.querySelectorAll("link[rel*='icon']");
+        if (links.length > 0) {
+          links.forEach((l) => {
+            if (l.href !== LOGO_SRC) l.href = LOGO_SRC;
+          });
+          lastAppliedFavicon = true;
+        }
+      } catch {
+        // Ignore favicon access errors
+      }
+    }
+  }
+
+  function installTitleHook() {
+    if (window.__XENOWA_TITLE_HOOKED) return;
+    window.__XENOWA_TITLE_HOOKED = true;
+    try {
+      const originalDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'title');
+      if (!originalDescriptor || !originalDescriptor.get || !originalDescriptor.set) return;
+
+      Object.defineProperty(document, 'title', {
+        get() {
+          return originalDescriptor.get.call(this);
+        },
+        set(val) {
+          const pName = getProfileName();
+          const unreadMatch = String(val || '').match(/^\((\d+)\)/);
+          const nextTitle = unreadMatch
+            ? `(${unreadMatch[1]}) XenoWA - ${pName}`
+            : `XenoWA - ${pName}`;
+          originalDescriptor.set.call(this, nextTitle);
+        }
+      });
+    } catch {
+      // Non-configurable descriptor in some environments
+    }
+  }
+
+
+  // --- Module: 06-suite-tabs.js ---
+  // ========================================================
+  // Power Suite Tab Controllers
+  // ========================================================
+
+  // ---- TAB 2: Autotext Manager ----
+  function initAutotextSuite(backdrop) {
     const formCard = backdrop.querySelector('#rkAutotextFormCard');
     const inputTrigger = backdrop.querySelector('#rkInputTrigger');
     const inputText = backdrop.querySelector('#rkInputText');
     const editId = backdrop.querySelector('#rkEditAutotextId');
     const formTitle = backdrop.querySelector('#rkFormTitle');
+    const formError = backdrop.querySelector('#rkAutotextFormError');
+    const searchInput = backdrop.querySelector('#rkAutotextSearch');
+    const listContainer = backdrop.querySelector('#rkAutotextListContainer');
+    const countEl = backdrop.querySelector('#rkAutotextCount');
+
+    function renderList() {
+      const t = getI18n();
+      const query = (searchInput?.value || '').trim().toLowerCase();
+      countEl.textContent = String(settings.quickReplies.length);
+
+      const filtered = query
+        ? settings.quickReplies.filter((q) =>
+            q.trigger.toLowerCase().includes(query) || q.text.toLowerCase().includes(query)
+          )
+        : settings.quickReplies;
+
+      if (settings.quickReplies.length === 0) {
+        listContainer.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.autotext.emptyNotice)}</div>`;
+        return;
+      }
+      if (filtered.length === 0) {
+        listContainer.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.autotext.noMatchNotice)}</div>`;
+        return;
+      }
+
+      listContainer.innerHTML = filtered.map((item) => `
+        <div class="rk-autotext-item" data-id="${escapeHtml(item.id)}">
+          <div class="rk-autotext-content">
+            <div class="rk-autotext-trigger">${escapeHtml(item.trigger)}</div>
+            <div class="rk-autotext-text" title="${escapeHtml(item.text)}">${escapeHtml(item.text)}</div>
+          </div>
+          <div class="rk-autotext-actions">
+            <button type="button" class="rk-action-icon-btn edit-btn" data-id="${escapeHtml(item.id)}" title="${escapeHtml(t.autotext.editBtn)}">${escapeHtml(t.autotext.editBtn)}</button>
+            <button type="button" class="rk-action-icon-btn delete delete-btn" data-id="${escapeHtml(item.id)}" title="${escapeHtml(t.autotext.deleteBtn)}">${escapeHtml(t.autotext.deleteBtn)}</button>
+          </div>
+        </div>
+      `).join('');
+
+      listContainer.querySelectorAll('.edit-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const item = settings.quickReplies.find((q) => q.id === btn.dataset.id);
+          if (!item) return;
+          editId.value = item.id;
+          inputTrigger.value = item.trigger;
+          inputText.value = item.text;
+          formError.textContent = '';
+          formTitle.textContent = getI18n().autotext.editTitle;
+          formCard.style.display = 'flex';
+          inputTrigger.focus();
+        };
+      });
+
+      listContainer.querySelectorAll('.delete-btn').forEach((btn) => {
+        btn.onclick = async () => {
+          const item = settings.quickReplies.find((q) => q.id === btn.dataset.id);
+          if (!item) return;
+          const tNow = getI18n();
+          const confirmed = await showConfirmDialog(
+            tNow.tabs.autotext,
+            tNow.autotext.deleteConfirm.replace('{trigger}', item.trigger),
+            { confirmLabel: tNow.autotext.deleteBtn, danger: true }
+          );
+          if (!confirmed) return;
+          settings.quickReplies = settings.quickReplies.filter((q) => q.id !== item.id);
+          saveSettings();
+          renderList();
+          showToast(tNow.autotext.deletedToast, item.trigger, 'online');
+        };
+      });
+    }
+
+    renderList();
+    if (searchInput) searchInput.oninput = renderList;
 
     backdrop.querySelector('#rkAddNewAutotextBtn').onclick = () => {
       editId.value = '';
       inputTrigger.value = '';
       inputText.value = '';
-      formTitle.textContent = t.autotext.addTitle;
-      formCard.style.display = 'block';
+      formError.textContent = '';
+      formTitle.textContent = getI18n().autotext.addTitle;
+      formCard.style.display = 'flex';
       inputTrigger.focus();
     };
 
     backdrop.querySelector('#rkCancelAutotextBtn').onclick = () => {
       formCard.style.display = 'none';
+      formError.textContent = '';
     };
 
     backdrop.querySelector('#rkSaveAutotextBtn').onclick = () => {
+      const t = getI18n();
       let trigger = inputTrigger.value.trim();
       const text = inputText.value.trim();
       const id = editId.value;
 
       if (!trigger) {
-        alert(currentLang === 'id' ? 'Shortcut pemicu tidak boleh kosong (contoh: /rek).' : 'Trigger shortcut cannot be empty (e.g. /info).');
+        formError.textContent = t.autotext.emptyTriggerErr;
+        inputTrigger.focus();
         return;
       }
       if (!trigger.startsWith('/')) trigger = '/' + trigger;
       if (!text) {
-        alert(currentLang === 'id' ? 'Isi pesan tidak boleh kosong.' : 'Message content cannot be empty.');
+        formError.textContent = t.autotext.emptyTextErr;
+        inputText.focus();
+        return;
+      }
+
+      const duplicate = settings.quickReplies.find(
+        (q) => q.trigger.toLowerCase() === trigger.toLowerCase() && q.id !== id
+      );
+      if (duplicate) {
+        formError.textContent = t.autotext.duplicateError.replace('{trigger}', trigger);
+        inputTrigger.focus();
         return;
       }
 
       if (id) {
-        const item = settings.quickReplies.find(q => q.id === id);
+        const item = settings.quickReplies.find((q) => q.id === id);
         if (item) {
           item.trigger = trigger;
           item.text = text;
         }
       } else {
         settings.quickReplies.push({
-          id: Date.now().toString(),
+          id: `qr_${Date.now()}`,
           trigger,
           text
         });
@@ -1763,426 +3651,84 @@
 
       saveSettings();
       formCard.style.display = 'none';
-      renderAutotextList(backdrop);
+      formError.textContent = '';
+      renderList();
       showToast(t.autotext.savedToast, trigger, 'online');
     };
 
-    backdrop.querySelector('#rkResetAutotextBtn').onclick = () => {
-      if (confirm(t.autotext.resetConfirm)) {
-        settings.quickReplies = [...DEFAULT_QUICK_REPLIES];
-        saveSettings();
-        renderAutotextList(backdrop);
-        showToast(t.autotext.resetToast, '', 'online');
-      }
-    };
-
-    // Bulk Message Dispatcher Setup
-    initBlastSuite(backdrop);
-
-    // Bulk Number Checker Setup
-    initCheckerSuite(backdrop);
-
-    // Auto-Responder Setup
-    initAutoReplySuite(backdrop);
-
-    // Contact Exporter Setup
-    initExportSuite(backdrop);
-  }
-
-  // ========================================================
-  // Autotext List Renderer
-  // ========================================================
-  function renderAutotextList(backdrop) {
-    const container = backdrop.querySelector('#rkAutotextListContainer');
-    const countEl = backdrop.querySelector('#rkAutotextCount');
-    const t = getI18n();
-
-    countEl.textContent = settings.quickReplies.length;
-
-    if (settings.quickReplies.length === 0) {
-      container.innerHTML = `
-        <div style="text-align: center; padding: 28px 16px; color: #8696a0; font-size: 13px;" id="rkEmptyAutotextNotice">
-          ${t.autotext.emptyNotice}
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = settings.quickReplies.map(item => `
-      <div class="rk-autotext-item" data-id="${item.id}">
-        <div class="rk-autotext-content">
-          <div class="rk-autotext-trigger">${escapeHtml(item.trigger)}</div>
-          <div class="rk-autotext-text">${escapeHtml(item.text)}</div>
-        </div>
-        <div class="rk-autotext-actions">
-          <button class="rk-action-icon-btn edit-btn" data-id="${item.id}" title="${t.autotext.editBtn}">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
-            </svg>
-          </button>
-          <button class="rk-action-icon-btn delete delete-btn" data-id="${item.id}" title="${t.autotext.deleteBtn}">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
-            </svg>
-          </button>
-        </div>
-      </div>
-    `).join('');
-
-    container.querySelectorAll('.edit-btn').forEach(btn => {
-      btn.onclick = () => {
-        const id = btn.dataset.id;
-        const item = settings.quickReplies.find(q => q.id === id);
-        if (item) {
-          const formCard = backdrop.querySelector('#rkAutotextFormCard');
-          backdrop.querySelector('#rkEditAutotextId').value = item.id;
-          backdrop.querySelector('#rkInputTrigger').value = item.trigger;
-          backdrop.querySelector('#rkInputText').value = item.text;
-          backdrop.querySelector('#rkFormTitle').textContent = t.autotext.editTitle;
-          formCard.style.display = 'block';
-          backdrop.querySelector('#rkInputTrigger').focus();
-        }
-      };
-    });
-
-    container.querySelectorAll('.delete-btn').forEach(btn => {
-      btn.onclick = () => {
-        const id = btn.dataset.id;
-        if (confirm(t.autotext.deleteConfirm)) {
-          settings.quickReplies = settings.quickReplies.filter(q => q.id !== id);
-          saveSettings();
-          renderAutotextList(backdrop);
-        }
-      };
-    });
-  }
-
-  // ========================================================
-  // Auto-Reply Suite
-  // ========================================================
-  function initAutoReplySuite(backdrop) {
-    const t = getI18n();
-    const listContainer = backdrop.querySelector('#rkAutoReplyListContainer');
-    const formCard = backdrop.querySelector('.rk-autoreply-form');
-    const inputKeyword = backdrop.querySelector('#rkInputRuleKeyword');
-    const selectMatchType = backdrop.querySelector('#rkSelectRuleMatchType');
-    const inputReplyText = backdrop.querySelector('#rkInputRuleReplyText');
-    const editRuleId = backdrop.querySelector('#rkEditRuleId');
-    const saveRuleBtn = backdrop.querySelector('#rkSaveRuleBtn');
-    const cancelRuleBtn = backdrop.querySelector('#rkCancelRuleBtn');
-    const cooldownInput = backdrop.querySelector('#rkAutoReplyCooldown');
-
-    if (cooldownInput) {
-      cooldownInput.onchange = (e) => {
-        settings.autoResponderCooldown = parseInt(e.target.value) || 5;
-        saveSettings();
-      };
-    }
-
-    function renderRules() {
-      if (!settings.autoReplyRules || settings.autoReplyRules.length === 0) {
-        listContainer.innerHTML = `<div style="text-align:center; padding:20px; color:#8696a0; font-size:12.5px;">${t.autoReply.emptyNotice}</div>`;
-        return;
-      }
-
-      listContainer.innerHTML = settings.autoReplyRules.map(rule => `
-        <div class="rk-autoreply-item" data-id="${rule.id}">
-          <div style="display:flex; align-items:center; gap:8px;">
-            <label class="rk-switch" style="transform:scale(0.85); margin:0;">
-              <input type="checkbox" class="rk-rule-toggle" data-id="${rule.id}" ${rule.enabled ? 'checked' : ''}>
-              <span class="rk-slider"></span>
-            </label>
-            <span class="rk-autoreply-keyword">${escapeHtml(rule.keyword)}</span>
-            <span class="rk-match-pill" data-match="${rule.matchType}">${rule.matchType === 'exact' ? t.autoReply.matchExact : t.autoReply.matchContains}</span>
-          </div>
-          <div class="rk-autoreply-text" title="${escapeHtml(rule.replyText)}">${escapeHtml(rule.replyText)}</div>
-          <div style="display:flex; gap:6px;">
-            <button class="rk-action-icon-btn edit-rule-btn" data-id="${rule.id}" title="${t.autotext.editBtn}">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
-            </button>
-            <button class="rk-action-icon-btn delete delete-rule-btn" data-id="${rule.id}" title="${t.autotext.deleteBtn}">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
-            </button>
-          </div>
-        </div>
-      `).join('');
-
-      listContainer.querySelectorAll('.rk-rule-toggle').forEach(sw => {
-        sw.onchange = (e) => {
-          const rule = settings.autoReplyRules.find(r => r.id === sw.dataset.id);
-          if (rule) {
-            rule.enabled = e.target.checked;
-            saveSettings();
-          }
-        };
-      });
-
-      listContainer.querySelectorAll('.edit-rule-btn').forEach(btn => {
-        btn.onclick = () => {
-          const rule = settings.autoReplyRules.find(r => r.id === btn.dataset.id);
-          if (rule) {
-            editRuleId.value = rule.id;
-            inputKeyword.value = rule.keyword;
-            selectMatchType.value = rule.matchType || 'contains';
-            inputReplyText.value = rule.replyText;
-            cancelRuleBtn.style.display = 'inline-block';
-            inputKeyword.focus();
-          }
-        };
-      });
-
-      listContainer.querySelectorAll('.delete-rule-btn').forEach(btn => {
-        btn.onclick = () => {
-          settings.autoReplyRules = settings.autoReplyRules.filter(r => r.id !== btn.dataset.id);
-          saveSettings();
-          renderRules();
-          showToast(t.autoReply.title, t.autoReply.toastDeleted, 'online');
-        };
-      });
-    }
-
-    renderRules();
-
-    cancelRuleBtn.onclick = () => {
-      editRuleId.value = '';
-      inputKeyword.value = '';
-      inputReplyText.value = '';
-      cancelRuleBtn.style.display = 'none';
-    };
-
-    saveRuleBtn.onclick = () => {
-      const keyword = inputKeyword.value.trim().toLowerCase();
-      const matchType = selectMatchType.value;
-      const replyText = inputReplyText.value.trim();
-      const id = editRuleId.value;
-
-      if (!keyword || !replyText) {
-        alert(currentLang === 'id' ? 'Kata kunci dan pesan balasan tidak boleh kosong.' : 'Keyword and reply message cannot be empty.');
-        return;
-      }
-
-      if (id) {
-        const rule = settings.autoReplyRules.find(r => r.id === id);
-        if (rule) {
-          rule.keyword = keyword;
-          rule.matchType = matchType;
-          rule.replyText = replyText;
-        }
-      } else {
-        settings.autoReplyRules.push({
-          id: Date.now().toString(),
-          keyword,
-          matchType,
-          replyText,
-          enabled: true
-        });
-      }
-
+    backdrop.querySelector('#rkResetAutotextBtn').onclick = async () => {
+      const t = getI18n();
+      const confirmed = await showConfirmDialog(t.tabs.autotext, t.autotext.resetConfirm, { danger: true });
+      if (!confirmed) return;
+      settings.quickReplies = DEFAULT_QUICK_REPLIES.map((q) => ({ ...q }));
       saveSettings();
-      cancelRuleBtn.click();
-      renderRules();
-      showToast(t.autoReply.title, t.autoReply.toastSaved, 'online');
+      renderList();
+      showToast(t.autotext.resetToast, '', 'online');
+    };
+
+    backdrop.querySelector('#rkExportAutotextBtn').onclick = () => {
+      const payload = JSON.stringify({ app: 'XenoWA', type: 'autotext', items: settings.quickReplies }, null, 2);
+      downloadFile(payload, `xenowa-autotext-${new Date().toISOString().split('T')[0]}.json`, 'application/json');
+    };
+
+    backdrop.querySelector('#rkImportAutotextBtn').onclick = async () => {
+      const raw = await pickTextFile('.json');
+      if (!raw) return;
+      const t = getI18n();
+      try {
+        const parsed = JSON.parse(raw);
+        const items = Array.isArray(parsed) ? parsed : parsed.items;
+        const sanitized = sanitizeQuickReplies(items, []);
+        if (sanitized.length === 0) {
+          showToast(t.tabs.autotext, t.backup.restoreError, 'error');
+          return;
+        }
+        settings.quickReplies = sanitized;
+        saveSettings();
+        renderList();
+        showToast(t.tabs.autotext, t.autotext.importedToast.replace('{count}', sanitized.length), 'online');
+      } catch {
+        showToast(t.tabs.autotext, t.backup.restoreError, 'error');
+      }
     };
   }
 
-  // ========================================================
-  // Contact & Group Exporter Suite
-  // ========================================================
-  function initExportSuite(backdrop) {
+  // ---- Low-level chat message sender ----
+  async function sendChatMessage(rawPhone, text) {
     const t = getI18n();
-    const fetchGroupBtn = backdrop.querySelector('#rkFetchGroupMembersBtn');
-    const fetchChatsBtn = backdrop.querySelector('#rkFetchChatContactsBtn');
-    const resultsSection = backdrop.querySelector('#rkExportResultsSection');
-    const tableBody = backdrop.querySelector('#rkExportTableBody');
-    const countBadge = backdrop.querySelector('#rkExportCountBadge');
+    const ok = openChatForPhone(rawPhone);
+    if (!ok) throw new Error(t.directChat.invalidNotice);
 
-    const downloadCsvBtn = backdrop.querySelector('#rkDownloadCsvBtn');
-    const downloadTxtBtn = backdrop.querySelector('#rkDownloadTxtBtn');
-    const exportToBlastBtn = backdrop.querySelector('#rkExportToBlastBtn');
-    const exportToCheckerBtn = backdrop.querySelector('#rkExportToCheckerBtn');
+    let inputEl = null;
+    for (let attempt = 0; attempt < 22; attempt++) {
+      await sleep(450);
 
-    function renderExportTable(list) {
-      exportedContactsList = list;
-      countBadge.textContent = `${list.length} Kontak`;
-      tableBody.innerHTML = list.map((c, i) => `
-        <tr>
-          <td style="color:#8696a0;">${i + 1}</td>
-          <td>${escapeHtml(c.name || 'Tanpa Nama')}</td>
-          <td style="font-family:monospace; color:var(--rk-emerald);">${escapeHtml(c.phone)}</td>
-          <td style="color:#8696a0;">${escapeHtml(c.role || 'Anggota')}</td>
-        </tr>
-      `).join('');
-      resultsSection.style.display = 'block';
-      resultsSection.scrollIntoView({ behavior: 'smooth' });
+      const invalidDialog = document.querySelector('div[data-testid="popup-contents"]') ||
+                            document.querySelector('div[role="alertdialog"]');
+      if (invalidDialog) {
+        const dialogText = (invalidDialog.textContent || '').toLowerCase();
+        if (/tidak valid|invalid|tidak terdaftar|not on whatsapp|isn't on whatsapp/.test(dialogText)) {
+          const okBtn = invalidDialog.querySelector('button');
+          if (okBtn) okBtn.click();
+          throw new Error(t.blast.errNotRegistered);
+        }
+      }
+
+      inputEl = document.querySelector('#main footer div[contenteditable="true"]') ||
+                document.querySelector('#main footer div[role="textbox"]');
+      if (inputEl) break;
     }
 
-    // 1. Fetch Active Group Members
-    fetchGroupBtn.onclick = async () => {
-      const chatHeader = document.querySelector('#main header');
-      if (!chatHeader) {
-        alert(t.export.noGroupOpenAlert);
-        return;
-      }
+    if (!inputEl) throw new Error(t.blast.errInputTimeout);
 
-      fetchGroupBtn.textContent = 'Mengekstrak Anggota...';
-      fetchGroupBtn.disabled = true;
-
-      try {
-        const extracted = new Map();
-
-        // Method A: Check header subtitle for phone numbers
-        const subtitleEl = chatHeader.querySelector('span[title]');
-        if (subtitleEl && subtitleEl.title) {
-          const rawParts = subtitleEl.title.split(',');
-          rawParts.forEach(p => {
-            const clean = p.replace(/[^\d]/g, '');
-            if (clean.length >= 8) {
-              extracted.set(clean, { phone: clean, name: p.trim(), role: 'Anggota' });
-            }
-          });
-        }
-
-        // Method B: Click header to open drawer if drawer is not open
-        let drawer = document.querySelector('span[data-testid="group-info-drawer"]') ||
-                     document.querySelector('div[data-testid="chat-info-drawer"]') ||
-                     document.querySelector('section');
-
-        if (!drawer) {
-          chatHeader.click();
-          await sleep(600);
-          drawer = document.querySelector('span[data-testid="group-info-drawer"]') ||
-                   document.querySelector('div[data-testid="chat-info-drawer"]') ||
-                   document.querySelector('section');
-        }
-
-        if (drawer) {
-          const participantItems = drawer.querySelectorAll('div[role="listitem"]');
-          participantItems.forEach(item => {
-            const text = item.textContent || '';
-            const phoneMatch = text.match(/(\+?\d[\d\s-]{7,}\d)/);
-            const nameEl = item.querySelector('span[dir="auto"]') || item.querySelector('span[title]');
-            const name = nameEl ? nameEl.textContent.trim() : 'Kontak';
-            const isAdmin = text.toLowerCase().includes('admin');
-
-            if (phoneMatch) {
-              const clean = phoneMatch[0].replace(/[^\d]/g, '');
-              if (clean.length >= 8) {
-                extracted.set(clean, {
-                  phone: clean,
-                  name: name !== clean ? name : 'Kontak',
-                  role: isAdmin ? 'Admin' : 'Anggota'
-                });
-              }
-            }
-          });
-        }
-
-        const list = Array.from(extracted.values());
-        if (list.length === 0) {
-          alert(t.export.noMembersFound);
-        } else {
-          renderExportTable(list);
-          showToast(t.export.groupTitle, t.export.membersFoundToast.replace('{count}', list.length), 'online');
-        }
-      } catch (err) {
-        alert((currentLang === 'id' ? 'Gagal mengambil anggota grup: ' : 'Failed to fetch group members: ') + err.message);
-      } finally {
-        fetchGroupBtn.textContent = t.export.fetchGroupBtn;
-        fetchGroupBtn.disabled = false;
-      }
-    };
-
-    // 2. Fetch Chat List Contacts
-    fetchChatsBtn.onclick = () => {
-      fetchChatsBtn.textContent = 'Mengekstrak Kontak...';
-      fetchChatsBtn.disabled = true;
-
-      try {
-        const extracted = new Map();
-        const chatItems = document.querySelectorAll('#pane-side div[role="listitem"]');
-
-        chatItems.forEach(item => {
-          const titleEl = item.querySelector('span[title]') || item.querySelector('span[dir="auto"]');
-          if (titleEl) {
-            const rawTitle = titleEl.title || titleEl.textContent || '';
-            const clean = rawTitle.replace(/[^\d]/g, '');
-            if (clean.length >= 8 && clean.length <= 15) {
-              extracted.set(clean, { phone: clean, name: rawTitle.trim(), role: 'Kontak' });
-            } else {
-              // Might be saved contact name, check aria-label
-              const label = item.getAttribute('aria-label') || '';
-              const match = label.match(/(\+?\d[\d\s-]{7,}\d)/);
-              if (match) {
-                const pClean = match[0].replace(/[^\d]/g, '');
-                extracted.set(pClean, { phone: pClean, name: rawTitle.trim(), role: 'Kontak' });
-              }
-            }
-          }
-        });
-
-        const list = Array.from(extracted.values());
-        if (list.length === 0) {
-          alert(currentLang === 'id' ? 'Tidak ada kontak yang terdeteksi di panel obrolan.' : 'No contacts detected in chat panel.');
-        } else {
-          renderExportTable(list);
-          showToast(t.export.chatTitle, t.export.membersFoundToast.replace('{count}', list.length), 'online');
-        }
-      } catch (err) {
-        alert((currentLang === 'id' ? 'Gagal mengambil daftar kontak: ' : 'Failed to fetch contact list: ') + err.message);
-      } finally {
-        fetchChatsBtn.textContent = t.export.fetchChatsBtn;
-        fetchChatsBtn.disabled = false;
-      }
-    };
-
-    // Actions
-    downloadCsvBtn.onclick = () => {
-      if (exportedContactsList.length === 0) return;
-      let csv = 'Nama,Nomor Telepon,Status\n';
-      exportedContactsList.forEach(c => {
-        csv += `"${(c.name || '').replace(/"/g, '""')}","${c.phone}","${c.role || ''}"\n`;
-      });
-      downloadFile(csv, `kontak-wa-${Date.now()}.csv`, 'text/csv;charset=utf-8;');
-    };
-
-    downloadTxtBtn.onclick = () => {
-      if (exportedContactsList.length === 0) return;
-      const txt = exportedContactsList.map(c => c.phone).join('\n');
-      downloadFile(txt, `nomor-wa-${Date.now()}.txt`, 'text/plain;charset=utf-8;');
-    };
-
-    exportToBlastBtn.onclick = () => {
-      if (exportedContactsList.length === 0) return;
-      const txt = exportedContactsList.map(c => c.phone).join('\n');
-      const blastTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="blastTab"]');
-      const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
-      if (blastTabBtn && blastNumbers) {
-        blastNumbers.value = txt;
-        blastNumbers.dispatchEvent(new Event('input'));
-        blastTabBtn.click();
-        showToast(t.export.groupTitle, t.export.transferredToast.replace('{count}', exportedContactsList.length).replace('{tab}', t.tabs.blast), 'online');
-      }
-    };
-
-    exportToCheckerBtn.onclick = () => {
-      if (exportedContactsList.length === 0) return;
-      const txt = exportedContactsList.map(c => c.phone).join('\n');
-      const checkerTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="checkerTab"]');
-      const checkerNumbers = backdrop.querySelector('#rkCheckerInputNumbers');
-      if (checkerTabBtn && checkerNumbers) {
-        checkerNumbers.value = txt;
-        checkerNumbers.dispatchEvent(new Event('input'));
-        checkerTabBtn.click();
-        showToast(t.export.groupTitle, t.export.transferredToast.replace('{count}', exportedContactsList.length).replace('{tab}', t.tabs.checker), 'online');
-      }
-    };
+    await typeComposerText(inputEl, text);
+    await sleep(300);
+    triggerComposerSend(inputEl);
+    await sleep(500);
   }
 
-  // ========================================================
-  // Bulk Message Dispatcher Suite
-  // ========================================================
+  // ---- TAB 3: Bulk Message Dispatcher ----
   function initBlastSuite(backdrop) {
-    const t = getI18n();
     const numbersArea = backdrop.querySelector('#rkBlastNumbers');
     const messageArea = backdrop.querySelector('#rkBlastMessage');
     const minDelayInput = backdrop.querySelector('#rkBlastMinDelay');
@@ -2195,42 +3741,216 @@
     const progressFill = backdrop.querySelector('#rkBlastProgressFill');
     const consoleEl = backdrop.querySelector('#rkBlastConsole');
     const detectedCount = backdrop.querySelector('#rkBlastDetectedCount');
+    const statSent = backdrop.querySelector('#rkBlastStatSent');
+    const statFailed = backdrop.querySelector('#rkBlastStatFailed');
+    const statLeft = backdrop.querySelector('#rkBlastStatLeft');
+    const previewBox = backdrop.querySelector('#rkBlastPreviewBox');
+    const exportReportBtn = backdrop.querySelector('#rkBlastExportReportBtn');
 
-    numbersArea.addEventListener('input', () => {
-      const numbers = parseNumbersInput(numbersArea.value);
-      detectedCount.textContent = `${numbers.length} ${t.blast.numbersCount}`;
-    });
-
-    function appendBlastLog(msg, type = 'info') {
-      const time = new Date().toLocaleTimeString();
-      const line = document.createElement('div');
-      line.className = `rk-console-line ${type}`;
-      line.textContent = `[${time}] ${msg}`;
-      consoleEl.appendChild(line);
-      consoleEl.scrollTop = consoleEl.scrollHeight;
+    function updateDetected() {
+      const t = getI18n();
+      const parsed = parseRecipientsInput(numbersArea.value, { defaultCountryCode: settings.defaultCountryCode });
+      const parts = [t.blast.numbersCount.replace('{count}', parsed.recipients.length)];
+      if (parsed.duplicatesRemoved > 0) parts.push(t.blast.duplicatesCount.replace('{dup}', parsed.duplicatesRemoved));
+      if (parsed.invalidCount > 0) parts.push(t.blast.invalidCount.replace('{inv}', parsed.invalidCount));
+      detectedCount.textContent = parts.join(' • ');
+      return parsed;
     }
 
-    startBtn.onclick = async () => {
-      const rawNumbers = numbersArea.value.trim();
-      const rawMessage = messageArea.value.trim();
-      const minD = parseInt(minDelayInput.value, 10) || 6;
-      const maxD = parseInt(maxDelayInput.value, 10) || 12;
+    function renderBlastPresetOptions() {
+      const select = backdrop.querySelector('#rkBlastPresetSelect');
+      if (!select) return;
+      const t = getI18n();
+      const presets = Array.isArray(settings.blastPresets) ? settings.blastPresets : [];
+      select.innerHTML = `<option value="">${escapeHtml(t.blast.loadPresetPlaceholder)}</option>` +
+        presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+    }
 
-      if (!rawNumbers) {
-        alert(t.blast.emptyNumbersAlert);
+    function appendLog(msg, type = 'info') {
+      const text = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      pushCappedEntry(blastJobState.logs, { text, type }, 300);
+      const liveConsole = document.getElementById('rkBlastConsole');
+      if (!liveConsole) return;
+      const line = document.createElement('div');
+      line.className = `rk-console-line ${type}`;
+      line.textContent = text;
+      liveConsole.appendChild(line);
+      while (liveConsole.children.length > 300) {
+        liveConsole.firstElementChild.remove();
+      }
+      liveConsole.scrollTop = liveConsole.scrollHeight;
+    }
+
+    function syncBlastLiveUI() {
+      const sLabel = document.getElementById('rkBlastStatusText');
+      const pText = document.getElementById('rkBlastProgressText');
+      const pFill = document.getElementById('rkBlastProgressFill');
+      const sSent = document.getElementById('rkBlastStatSent');
+      const sFail = document.getElementById('rkBlastStatFailed');
+      const sLeft = document.getElementById('rkBlastStatLeft');
+      const sBtn = document.getElementById('rkStartBlastBtn');
+      const paBtn = document.getElementById('rkPauseBlastBtn');
+      const stBtn = document.getElementById('rkStopBlastBtn');
+      const nArea = document.getElementById('rkBlastNumbers');
+      const exBtn = document.getElementById('rkBlastExportReportBtn');
+      const t = getI18n();
+
+      const { sent, failed, done, total, statusText } = blastJobState;
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+      if (sLabel && statusText) sLabel.textContent = statusText;
+      if (pText) pText.textContent = `${done} / ${total} (${pct}%)`;
+      if (pFill) pFill.style.width = `${pct}%`;
+      if (sSent) sSent.textContent = String(sent);
+      if (sFail) sFail.textContent = String(failed);
+      if (sLeft) sLeft.textContent = String(Math.max(0, total - done));
+      if (sBtn) sBtn.style.display = isBlastRunning ? 'none' : 'inline-flex';
+      if (paBtn) {
+        paBtn.style.display = isBlastRunning ? 'inline-flex' : 'none';
+        paBtn.textContent = isBlastPaused ? t.blast.resumeBtn : t.blast.pauseBtn;
+      }
+      if (stBtn) stBtn.style.display = isBlastRunning ? 'inline-flex' : 'none';
+      if (nArea) nArea.disabled = isBlastRunning;
+      if (exBtn) exBtn.disabled = lastBlastReport.length === 0;
+    }
+
+    // Re-attach preserved job state when modal reopens mid-run or after completion
+    if (blastJobState.numbersText && !numbersArea.value) numbersArea.value = blastJobState.numbersText;
+    if (blastJobState.messageText && !messageArea.value) messageArea.value = blastJobState.messageText;
+    if (blastJobState.logs.length > 0) {
+      consoleEl.innerHTML = '';
+      blastJobState.logs.forEach((entry) => {
+        const line = document.createElement('div');
+        line.className = `rk-console-line ${entry.type}`;
+        line.textContent = entry.text;
+        consoleEl.appendChild(line);
+      });
+      consoleEl.scrollTop = consoleEl.scrollHeight;
+    }
+    syncBlastLiveUI();
+
+    renderBlastPresetOptions();
+    const presetSelect = backdrop.querySelector('#rkBlastPresetSelect');
+    const presetNameInput = backdrop.querySelector('#rkBlastPresetName');
+    const savePresetBtn = backdrop.querySelector('#rkBlastSavePresetBtn');
+    const deletePresetBtn = backdrop.querySelector('#rkBlastDeletePresetBtn');
+
+    if (presetSelect) {
+      presetSelect.onchange = () => {
+        const preset = (settings.blastPresets || []).find((p) => p.id === presetSelect.value);
+        if (preset) {
+          messageArea.value = preset.message;
+          blastJobState.messageText = preset.message;
+        }
+      };
+    }
+
+    if (savePresetBtn && presetNameInput) {
+      savePresetBtn.onclick = () => {
+        const t = getI18n();
+        const name = presetNameInput.value.trim();
+        const msg = messageArea.value.trim();
+        if (!name || !msg) {
+          showToast(t.tabs.blast, t.blast.presetEmptyErr, 'warn');
+          return;
+        }
+        if (!Array.isArray(settings.blastPresets)) settings.blastPresets = [];
+        const existing = settings.blastPresets.find((p) => p.name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+          existing.message = msg;
+        } else {
+          settings.blastPresets.push({ id: `bp_${Date.now()}`, name: name.slice(0, 60), message: msg });
+        }
+        settings.blastPresets = sanitizeBlastPresets(settings.blastPresets);
+        saveSettings();
+        presetNameInput.value = '';
+        renderBlastPresetOptions();
+        showToast(t.tabs.blast, t.blast.presetSavedToast, 'online');
+      };
+    }
+
+    if (deletePresetBtn && presetSelect) {
+      deletePresetBtn.onclick = () => {
+        const id = presetSelect.value;
+        if (!id) return;
+        settings.blastPresets = (settings.blastPresets || []).filter((p) => p.id !== id);
+        saveSettings();
+        renderBlastPresetOptions();
+        showToast(getI18n().tabs.blast, getI18n().blast.presetDeletedToast, 'online');
+      };
+    }
+
+    numbersArea.addEventListener('input', () => {
+      blastJobState.numbersText = numbersArea.value;
+      updateDetected();
+    });
+    messageArea.addEventListener('input', () => {
+      blastJobState.messageText = messageArea.value;
+    });
+    updateDetected();
+
+    backdrop.querySelector('#rkBlastImportBtn').onclick = async () => {
+      const text = await pickTextFile('.txt,.csv');
+      if (text !== null) {
+        numbersArea.value = numbersArea.value.trim() ? `${numbersArea.value.trim()}\n${text}` : text;
+        blastJobState.numbersText = numbersArea.value;
+        updateDetected();
+      }
+    };
+
+    backdrop.querySelector('#rkBlastPreviewBtn').onclick = () => {
+      const rawMsg = messageArea.value.trim();
+      const parsed = updateDetected();
+      const sample = parsed.recipients[0] || { phone: `${settings.defaultCountryCode}81234567890`, name: currentLang === 'id' ? 'Budi' : 'John' };
+      if (!rawMsg) {
+        previewBox.style.display = 'none';
+        return;
+      }
+      previewBox.textContent = formatTemplate(resolveSpintax(rawMsg), {
+        phone: sample.phone,
+        name: sample.name,
+        locale: currentLang
+      });
+      previewBox.style.display = 'block';
+    };
+
+    backdrop.querySelector('#rkBlastClearLogBtn').onclick = () => {
+      blastJobState.logs = [];
+      consoleEl.innerHTML = '';
+      appendLog(getI18n().blast.readyLog, 'info');
+    };
+
+    exportReportBtn.onclick = () => {
+      if (lastBlastReport.length === 0) return;
+      const csv = csvFromRows(
+        ['Phone', 'Name', 'Status', 'Error', 'Timestamp'],
+        lastBlastReport.map((r) => [r.phone, r.name || '', r.status, r.error || '', r.timestamp])
+      );
+      downloadFile(csv, `xenowa-blast-report-${Date.now()}.csv`, 'text/csv;charset=utf-8;');
+    };
+
+    startBtn.onclick = async () => {
+      const t = getI18n();
+      if (isBlastRunning) {
+        showToast(t.tabs.blast, t.blast.alreadyRunningToast, 'warn');
+        return;
+      }
+      const parsed = updateDetected();
+      const rawMessage = messageArea.value.trim();
+
+      if (parsed.recipients.length === 0) {
+        showToast(t.tabs.blast, t.blast.emptyNumbersAlert, 'warn');
         return;
       }
       if (!rawMessage) {
-        alert(t.blast.emptyMessageAlert);
+        showToast(t.tabs.blast, t.blast.emptyMessageAlert, 'warn');
         return;
       }
 
-      const numbers = parseNumbersInput(rawNumbers);
-      if (numbers.length === 0) {
-        alert(t.blast.emptyNumbersAlert);
-        return;
-      }
-
+      const minD = clampNumber(minDelayInput.value, 2, 120, 6);
+      const maxD = Math.max(minD, clampNumber(maxDelayInput.value, 3, 300, 12));
+      minDelayInput.value = minD;
+      maxDelayInput.value = maxD;
       settings.blastMinDelay = minD;
       settings.blastMaxDelay = maxD;
       saveSettings();
@@ -2238,88 +3958,113 @@
       isBlastRunning = true;
       isBlastPaused = false;
       shouldAbortBlast = false;
+      lastBlastReport = [];
 
-      startBtn.style.display = 'none';
-      pauseBtn.style.display = 'inline-flex';
-      stopBtn.style.display = 'inline-flex';
-      numbersArea.disabled = true;
+      const total = parsed.recipients.length;
+      blastJobState = {
+        sent: 0,
+        failed: 0,
+        done: 0,
+        total,
+        statusText: t.blast.statusSending,
+        logs: [],
+        numbersText: numbersArea.value,
+        messageText: messageArea.value
+      };
+      consoleEl.innerHTML = '';
 
-      statusLabel.textContent = t.blast.statusSending;
-      appendBlastLog(t.blast.startLog.replace('{count}', numbers.length), 'info');
+      activePillRefresher = () => {
+        if (isBlastRunning) {
+          updateBackgroundProgressPill({
+            mode: 'blast',
+            done: blastJobState.done,
+            total: blastJobState.total,
+            paused: isBlastPaused,
+            onOpen: () => openSettingsModal('blastTab'),
+            onStop: () => { shouldAbortBlast = true; }
+          });
+        }
+      };
 
-      for (let i = 0; i < numbers.length; i++) {
+      syncBlastLiveUI();
+      if (typeof updateModalTabBadges === 'function') updateModalTabBadges();
+      appendLog(t.blast.startLog.replace('{count}', total), 'info');
+
+      for (let i = 0; i < total; i++) {
         if (shouldAbortBlast) {
-          appendBlastLog(t.blast.abortLog, 'warn');
+          appendLog(t.blast.abortLog, 'warn');
           break;
         }
-
         while (isBlastPaused) {
-          statusLabel.textContent = t.blast.statusPaused;
-          await sleep(500);
+          blastJobState.statusText = t.blast.statusPaused;
+          syncBlastLiveUI();
+          activePillRefresher();
+          await sleep(400);
           if (shouldAbortBlast) break;
         }
         if (shouldAbortBlast) break;
 
-        const phone = numbers[i];
-        const personalizedMsg = resolveSpintax(rawMessage).replace(/\{nomor\}|\{number\}/gi, phone);
-
-        statusLabel.textContent = `${t.blast.statusSending} (+${phone} ${i + 1}/${numbers.length})`;
+        const recipient = parsed.recipients[i];
+        const phone = recipient.phone;
+        const personalized = formatTemplate(resolveSpintax(rawMessage), {
+          phone,
+          name: recipient.name || '',
+          locale: currentLang
+        });
+        blastJobState.statusText = `${t.blast.statusSending} (+${phone} ${i + 1}/${total})`;
+        syncBlastLiveUI();
+        activePillRefresher();
 
         try {
-          await sendChatMessage(phone, personalizedMsg);
-          const logMsg = t.blast.sentLog
-            .replace('{current}', i + 1)
-            .replace('{total}', numbers.length)
-            .replace('{phone}', phone);
-          appendBlastLog(logMsg, 'success');
+          await sendChatMessage(phone, personalized);
+          blastJobState.sent++;
+          pushCappedEntry(lastBlastReport, { phone, name: recipient.name || '', status: 'SENT', error: '', timestamp: new Date().toISOString() }, 5000);
+          appendLog(t.blast.sentLog.replace('{current}', i + 1).replace('{total}', total).replace('{phone}', phone), 'success');
         } catch (err) {
-          const logErr = t.blast.failLog
-            .replace('{current}', i + 1)
-            .replace('{total}', numbers.length)
-            .replace('{phone}', phone)
-            .replace('{error}', err.message);
-          appendBlastLog(logErr, 'error');
+          blastJobState.failed++;
+          pushCappedEntry(lastBlastReport, { phone, name: recipient.name || '', status: 'FAILED', error: err.message, timestamp: new Date().toISOString() }, 5000);
+          appendLog(t.blast.failLog.replace('{current}', i + 1).replace('{total}', total).replace('{phone}', phone).replace('{error}', err.message), 'error');
         }
 
-        const pct = Math.round(((i + 1) / numbers.length) * 100);
-        progressText.textContent = `${i + 1} / ${numbers.length} (${pct}%)`;
-        progressFill.style.width = `${pct}%`;
+        blastJobState.done = i + 1;
+        syncBlastLiveUI();
 
-        if (i < numbers.length - 1 && !shouldAbortBlast) {
+        if (blastJobState.done < total && !shouldAbortBlast) {
           const delaySec = Math.floor(Math.random() * (maxD - minD + 1)) + minD;
-          appendBlastLog(t.blast.delayLog.replace('{sec}', delaySec), 'warn');
+          appendLog(t.blast.delayLog.replace('{sec}', delaySec), 'warn');
           for (let d = 0; d < delaySec; d++) {
             if (shouldAbortBlast) break;
+            activePillRefresher();
             await sleep(1000);
           }
         }
       }
 
       isBlastRunning = false;
-      startBtn.style.display = 'inline-flex';
-      pauseBtn.style.display = 'none';
-      stopBtn.style.display = 'none';
-      numbersArea.disabled = false;
-      statusLabel.textContent = shouldAbortBlast ? t.blast.statusStopped : t.blast.statusFinished;
+      isBlastPaused = false;
+      activePillRefresher = null;
+      hideBackgroundProgressPill();
+      const tEnd = getI18n();
+      blastJobState.statusText = shouldAbortBlast ? tEnd.blast.statusStopped : tEnd.blast.statusFinished;
+      syncBlastLiveUI();
+      appendLog(tEnd.blast.finishLog.replace('{sent}', blastJobState.sent).replace('{failed}', blastJobState.failed), 'info');
     };
 
     pauseBtn.onclick = () => {
       isBlastPaused = !isBlastPaused;
+      const t = getI18n();
       pauseBtn.textContent = isBlastPaused ? t.blast.resumeBtn : t.blast.pauseBtn;
     };
 
-    stopBtn.onclick = () => {
-      if (confirm(t.blast.stopConfirm)) {
-        shouldAbortBlast = true;
-      }
+    stopBtn.onclick = async () => {
+      const t = getI18n();
+      const confirmed = await showConfirmDialog(t.tabs.blast, t.blast.stopConfirm, { danger: true });
+      if (confirmed) shouldAbortBlast = true;
     };
   }
 
-  // ========================================================
-  // Bulk Number Checker Suite
-  // ========================================================
+  // ---- TAB 4: Bulk Number Checker (Honest 3-State) ----
   function initCheckerSuite(backdrop) {
-    const t = getI18n();
     const inputArea = backdrop.querySelector('#rkCheckerInputNumbers');
     const delayInput = backdrop.querySelector('#rkCheckerDelay');
     const startBtn = backdrop.querySelector('#rkStartCheckerBtn');
@@ -2333,80 +4078,141 @@
 
     const validOutput = backdrop.querySelector('#rkCheckerValidOutput');
     const invalidOutput = backdrop.querySelector('#rkCheckerInvalidOutput');
+    const unknownOutput = backdrop.querySelector('#rkCheckerUnknownOutput');
     const validBadge = backdrop.querySelector('#rkCheckerValidCountBadge');
     const invalidBadge = backdrop.querySelector('#rkCheckerInvalidCountBadge');
+    const unknownBadge = backdrop.querySelector('#rkCheckerUnknownCountBadge');
 
-    const copyValidBtn = backdrop.querySelector('#rkCopyValidBtn');
-    const copyInvalidBtn = backdrop.querySelector('#rkCopyInvalidBtn');
-    const sendToBlastBtn = backdrop.querySelector('#rkSendValidToBlastBtn');
-
-    inputArea.addEventListener('input', () => {
-      const numbers = parseNumbersInput(inputArea.value);
-      detectedCount.textContent = `${numbers.length} ${t.checker.inputCount}`;
-    });
-
-    function appendCheckerLog(msg, type = 'info') {
-      const time = new Date().toLocaleTimeString();
-      const line = document.createElement('div');
-      line.className = `rk-console-line ${type}`;
-      line.textContent = `[${time}] ${msg}`;
-      consoleEl.appendChild(line);
-      consoleEl.scrollTop = consoleEl.scrollHeight;
+    function updateDetected() {
+      const t = getI18n();
+      const parsed = parseNumbersInput(inputArea.value, { defaultCountryCode: settings.defaultCountryCode });
+      const parts = [t.blast.numbersCount.replace('{count}', parsed.numbers.length)];
+      if (parsed.duplicatesRemoved > 0) parts.push(t.blast.duplicatesCount.replace('{dup}', parsed.duplicatesRemoved));
+      detectedCount.textContent = parts.join(' • ');
+      return parsed;
     }
 
+    function appendLog(msg, type = 'info') {
+      const text = `[${new Date().toLocaleTimeString()}] ${msg}`;
+      pushCappedEntry(checkerJobState.logs, { text, type }, 300);
+      const liveConsole = document.getElementById('rkCheckerConsole');
+      if (!liveConsole) return;
+      const line = document.createElement('div');
+      line.className = `rk-console-line ${type}`;
+      line.textContent = text;
+      liveConsole.appendChild(line);
+      while (liveConsole.children.length > 300) {
+        liveConsole.firstElementChild.remove();
+      }
+      liveConsole.scrollTop = liveConsole.scrollHeight;
+    }
+
+    function syncCheckerLiveUI() {
+      const sLabel = document.getElementById('rkCheckerStatusText');
+      const pText = document.getElementById('rkCheckerProgressText');
+      const pFill = document.getElementById('rkCheckerProgressFill');
+      const vOut = document.getElementById('rkCheckerValidOutput');
+      const iOut = document.getElementById('rkCheckerInvalidOutput');
+      const uOut = document.getElementById('rkCheckerUnknownOutput');
+      const vBadge = document.getElementById('rkCheckerValidCountBadge');
+      const iBadge = document.getElementById('rkCheckerInvalidCountBadge');
+      const uBadge = document.getElementById('rkCheckerUnknownCountBadge');
+      const sBtn = document.getElementById('rkStartCheckerBtn');
+      const paBtn = document.getElementById('rkPauseCheckerBtn');
+      const stBtn = document.getElementById('rkStopCheckerBtn');
+      const nArea = document.getElementById('rkCheckerInputNumbers');
+      const t = getI18n();
+
+      const { done, total, statusText } = checkerJobState;
+      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+      if (sLabel && statusText) sLabel.textContent = statusText;
+      if (pText) pText.textContent = `${done} / ${total} (${pct}%)`;
+      if (pFill) pFill.style.width = `${pct}%`;
+      if (vOut) vOut.value = validNumbersList.join('\n');
+      if (iOut) iOut.value = invalidNumbersList.join('\n');
+      if (uOut) uOut.value = unknownNumbersList.join('\n');
+      if (vBadge) vBadge.textContent = String(validNumbersList.length);
+      if (iBadge) iBadge.textContent = String(invalidNumbersList.length);
+      if (uBadge) uBadge.textContent = String(unknownNumbersList.length);
+      if (sBtn) sBtn.style.display = isCheckerRunning ? 'none' : 'inline-flex';
+      if (paBtn) {
+        paBtn.style.display = isCheckerRunning ? 'inline-flex' : 'none';
+        paBtn.textContent = isCheckerPaused ? t.checker.resumeBtn : t.checker.pauseBtn;
+      }
+      if (stBtn) stBtn.style.display = isCheckerRunning ? 'inline-flex' : 'none';
+      if (nArea) nArea.disabled = isCheckerRunning;
+    }
+
+    if (checkerJobState.inputText && !inputArea.value) inputArea.value = checkerJobState.inputText;
+    if (checkerJobState.logs.length > 0) {
+      consoleEl.innerHTML = '';
+      checkerJobState.logs.forEach((entry) => {
+        const line = document.createElement('div');
+        line.className = `rk-console-line ${entry.type}`;
+        line.textContent = entry.text;
+        consoleEl.appendChild(line);
+      });
+      consoleEl.scrollTop = consoleEl.scrollHeight;
+    }
+    syncCheckerLiveUI();
+
+    inputArea.addEventListener('input', () => {
+      checkerJobState.inputText = inputArea.value;
+      updateDetected();
+    });
+    updateDetected();
+
+    backdrop.querySelector('#rkCheckerImportBtn').onclick = async () => {
+      const text = await pickTextFile('.txt,.csv');
+      if (text !== null) {
+        inputArea.value = inputArea.value.trim() ? `${inputArea.value.trim()}\n${text}` : text;
+        checkerJobState.inputText = inputArea.value;
+        updateDetected();
+      }
+    };
+
+    /**
+     * Checks a single phone number and returns 'valid' | 'invalid' | 'unknown'.
+     * Fixes previous false-positive bug where timeouts returned true.
+     */
     async function checkSinglePhone(phone) {
       openChatForPhone(phone);
 
-      for (let attempts = 0; attempts < 12; attempts++) {
+      for (let attempt = 0; attempt < 14; attempt++) {
         await sleep(350);
 
-        const invalidDialog = document.querySelector('div[data-testid="popup-contents"]') ||
-                              document.querySelector('div[role="alertdialog"]');
-        if (invalidDialog) {
-          const text = (invalidDialog.textContent || '').toLowerCase();
-          if (text.includes('tidak valid') || text.includes('invalid') || text.includes('tidak terdaftar') || text.includes('not on whatsapp')) {
-            const okBtn = invalidDialog.querySelector('button');
+        const dialog = document.querySelector('div[data-testid="popup-contents"]') ||
+                       document.querySelector('div[role="alertdialog"]');
+        if (dialog) {
+          const text = (dialog.textContent || '').toLowerCase();
+          if (/tidak valid|invalid|tidak terdaftar|not on whatsapp|isn't on whatsapp/.test(text)) {
+            const okBtn = dialog.querySelector('button');
             if (okBtn) okBtn.click();
             await sleep(150);
-            return false;
+            return 'invalid';
           }
         }
 
         const inputEl = document.querySelector('#main footer div[contenteditable="true"]') ||
-                        document.querySelector('footer div[role="textbox"]');
-        const chatHeader = document.querySelector('#main header');
-
-        if (inputEl || chatHeader) {
-          return true;
-        }
+                        document.querySelector('#main footer div[role="textbox"]');
+        if (inputEl) return 'valid';
       }
 
-      const lateDialog = document.querySelector('div[data-testid="popup-contents"]') ||
-                         document.querySelector('div[role="alertdialog"]');
-      if (lateDialog) {
-        const okBtn = lateDialog.querySelector('button');
-        if (okBtn) okBtn.click();
-        return false;
-      }
-
-      return true;
+      return 'unknown';
     }
 
     startBtn.onclick = async () => {
-      const raw = inputArea.value.trim();
-      const delaySec = parseInt(delayInput.value, 10) || 2;
-
-      if (!raw) {
-        alert(t.checker.emptyAlert);
+      const t = getI18n();
+      if (isCheckerRunning) return;
+      const parsed = updateDetected();
+      if (parsed.numbers.length === 0) {
+        showToast(t.tabs.checker, t.checker.emptyAlert, 'warn');
         return;
       }
 
-      const numbers = parseNumbersInput(raw);
-      if (numbers.length === 0) {
-        alert(t.checker.emptyAlert);
-        return;
-      }
-
+      const delaySec = clampNumber(delayInput.value, 1, 30, 2);
+      delayInput.value = delaySec;
       settings.checkerDelay = delaySec;
       saveSettings();
 
@@ -2415,72 +4221,89 @@
       shouldAbortChecker = false;
       validNumbersList = [];
       invalidNumbersList = [];
+      unknownNumbersList = [];
 
-      validOutput.value = '';
-      invalidOutput.value = '';
-      validBadge.textContent = '0';
-      invalidBadge.textContent = '0';
+      const total = parsed.numbers.length;
+      checkerJobState = {
+        done: 0,
+        total,
+        statusText: t.checker.statusChecking,
+        logs: [],
+        inputText: inputArea.value
+      };
+      consoleEl.innerHTML = '';
 
-      startBtn.style.display = 'none';
-      pauseBtn.style.display = 'inline-flex';
-      stopBtn.style.display = 'inline-flex';
-      inputArea.disabled = true;
+      activePillRefresher = () => {
+        if (isCheckerRunning) {
+          updateBackgroundProgressPill({
+            mode: 'checker',
+            done: checkerJobState.done,
+            total: checkerJobState.total,
+            paused: isCheckerPaused,
+            onOpen: () => openSettingsModal('checkerTab'),
+            onStop: () => { shouldAbortChecker = true; }
+          });
+        }
+      };
 
-      statusLabel.textContent = t.checker.statusChecking;
-      appendCheckerLog(`Memeriksa ${numbers.length} nomor...`, 'info');
+      syncCheckerLiveUI();
+      appendLog(t.checker.startLog.replace('{count}', total), 'info');
 
-      for (let i = 0; i < numbers.length; i++) {
+      for (let i = 0; i < total; i++) {
         if (shouldAbortChecker) {
-          appendCheckerLog('Pemeriksaan dihentikan oleh pengguna.', 'warn');
+          appendLog(t.checker.stopLog, 'warn');
           break;
         }
-
         while (isCheckerPaused) {
-          statusLabel.textContent = t.checker.statusPaused;
-          await sleep(500);
+          checkerJobState.statusText = t.checker.statusPaused;
+          syncCheckerLiveUI();
+          activePillRefresher();
+          await sleep(400);
           if (shouldAbortChecker) break;
         }
         if (shouldAbortChecker) break;
 
-        const phone = numbers[i];
-        statusLabel.textContent = `${t.checker.statusChecking} (+${phone} ${i + 1}/${numbers.length})`;
+        const phone = parsed.numbers[i];
+        checkerJobState.statusText = `${t.checker.statusChecking} (+${phone} ${i + 1}/${total})`;
+        syncCheckerLiveUI();
+        activePillRefresher();
 
-        const isValid = await checkSinglePhone(phone);
-
-        if (isValid) {
+        const result = await checkSinglePhone(phone);
+        if (result === 'valid') {
           validNumbersList.push(phone);
-          validOutput.value = validNumbersList.join('\n');
-          validBadge.textContent = validNumbersList.length;
-          appendCheckerLog(`[${i + 1}/${numbers.length}] +${phone} - Terdaftar (Valid)`, 'success');
-        } else {
+          appendLog(t.checker.validLog.replace('{current}', i + 1).replace('{total}', total).replace('{phone}', phone), 'success');
+        } else if (result === 'invalid') {
           invalidNumbersList.push(phone);
-          invalidOutput.value = invalidNumbersList.join('\n');
-          invalidBadge.textContent = invalidNumbersList.length;
-          appendCheckerLog(`[${i + 1}/${numbers.length}] +${phone} - Tidak Terdaftar (Invalid)`, 'error');
+          appendLog(t.checker.invalidLog.replace('{current}', i + 1).replace('{total}', total).replace('{phone}', phone), 'error');
+        } else {
+          unknownNumbersList.push(phone);
+          appendLog(t.checker.unknownLog.replace('{current}', i + 1).replace('{total}', total).replace('{phone}', phone), 'warn');
         }
 
-        const pct = Math.round(((i + 1) / numbers.length) * 100);
-        progressText.textContent = `${i + 1} / ${numbers.length} (${pct}%)`;
-        progressFill.style.width = `${pct}%`;
+        checkerJobState.done = i + 1;
+        syncCheckerLiveUI();
 
-        if (i < numbers.length - 1 && !shouldAbortChecker) {
+        if (checkerJobState.done < total && !shouldAbortChecker) {
           for (let d = 0; d < delaySec; d++) {
             if (shouldAbortChecker) break;
+            activePillRefresher();
             await sleep(1000);
           }
         }
       }
 
       isCheckerRunning = false;
-      startBtn.style.display = 'inline-flex';
-      pauseBtn.style.display = 'none';
-      stopBtn.style.display = 'none';
-      inputArea.disabled = false;
-      statusLabel.textContent = shouldAbortChecker ? t.checker.statusStopped : t.checker.statusFinished;
+      isCheckerPaused = false;
+      activePillRefresher = null;
+      hideBackgroundProgressPill();
+      const tEnd = getI18n();
+      checkerJobState.statusText = shouldAbortChecker ? tEnd.checker.statusStopped : tEnd.checker.statusFinished;
+      syncCheckerLiveUI();
     };
 
     pauseBtn.onclick = () => {
       isCheckerPaused = !isCheckerPaused;
+      const t = getI18n();
       pauseBtn.textContent = isCheckerPaused ? t.checker.resumeBtn : t.checker.pauseBtn;
     };
 
@@ -2488,19 +4311,32 @@
       shouldAbortChecker = true;
     };
 
-    copyValidBtn.onclick = () => {
+    backdrop.querySelector('#rkCopyValidBtn').onclick = async () => {
       if (validNumbersList.length === 0) return;
-      navigator.clipboard.writeText(validNumbersList.join('\n'));
-      showToast(t.checker.title, t.checker.copiedToast, 'online');
+      await copyToClipboard(validNumbersList.join('\n'));
+      const t = getI18n();
+      showToast(t.tabs.checker, t.checker.copiedToast.replace('{count}', validNumbersList.length), 'online');
     };
 
-    copyInvalidBtn.onclick = () => {
+    backdrop.querySelector('#rkCopyInvalidBtn').onclick = async () => {
       if (invalidNumbersList.length === 0) return;
-      navigator.clipboard.writeText(invalidNumbersList.join('\n'));
-      showToast(t.checker.title, currentLang === 'id' ? 'Nomor invalid disalin ke papan klip.' : 'Invalid numbers copied to clipboard.', 'online');
+      await copyToClipboard(invalidNumbersList.join('\n'));
+      const t = getI18n();
+      showToast(t.tabs.checker, t.checker.copiedToast.replace('{count}', invalidNumbersList.length), 'online');
     };
 
-    sendToBlastBtn.onclick = () => {
+    backdrop.querySelector('#rkExportCheckerCsvBtn').onclick = () => {
+      const rows = [
+        ...validNumbersList.map((p) => [p, 'VALID']),
+        ...invalidNumbersList.map((p) => [p, 'INVALID']),
+        ...unknownNumbersList.map((p) => [p, 'UNKNOWN'])
+      ];
+      if (rows.length === 0) return;
+      const csv = csvFromRows(['Phone', 'Status'], rows);
+      downloadFile(csv, `xenowa-check-${Date.now()}.csv`, 'text/csv;charset=utf-8;');
+    };
+
+    backdrop.querySelector('#rkSendValidToBlastBtn').onclick = () => {
       if (validNumbersList.length === 0) return;
       const blastTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="blastTab"]');
       const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
@@ -2508,812 +4344,2157 @@
         blastNumbers.value = validNumbersList.join('\n');
         blastNumbers.dispatchEvent(new Event('input'));
         blastTabBtn.click();
-        showToast(t.checker.title, t.checker.sentToBlastToast.replace('{count}', validNumbersList.length), 'online');
+        const t = getI18n();
+        showToast(t.tabs.checker, t.checker.sentToBlastToast.replace('{count}', validNumbersList.length), 'online');
       }
     };
   }
 
-  // ========================================================
-  // Low-Level Chat Message Sender
-  // ========================================================
-  async function sendChatMessage(phone, text) {
-    openChatForPhone(phone);
+  // ---- TAB 5: Auto-Responder + Rule Simulator ----
+  function initAutoReplySuite(backdrop) {
+    const listContainer = backdrop.querySelector('#rkAutoReplyListContainer');
+    const inputKeyword = backdrop.querySelector('#rkInputRuleKeyword');
+    const selectMatchType = backdrop.querySelector('#rkSelectRuleMatchType');
+    const inputReplyText = backdrop.querySelector('#rkInputRuleReplyText');
+    const editRuleId = backdrop.querySelector('#rkEditRuleId');
+    const saveRuleBtn = backdrop.querySelector('#rkSaveRuleBtn');
+    const cancelRuleBtn = backdrop.querySelector('#rkCancelRuleBtn');
+    const cooldownInput = backdrop.querySelector('#rkAutoReplyCooldown');
+    const formError = backdrop.querySelector('#rkAutoReplyFormError');
+    const testInput = backdrop.querySelector('#rkAutoReplyTestInput');
+    const testResult = backdrop.querySelector('#rkAutoReplyTestResult');
 
-    let inputEl = null;
-    for (let attempts = 0; attempts < 20; attempts++) {
-      await sleep(500);
-
-      const invalidDialog = document.querySelector('div[data-testid="popup-contents"]') ||
-                            document.querySelector('div[role="alertdialog"]');
-      if (invalidDialog && (invalidDialog.textContent.includes('tidak valid') || invalidDialog.textContent.includes('invalid'))) {
-        const okBtn = invalidDialog.querySelector('button');
-        if (okBtn) okBtn.click();
-        throw new Error(currentLang === 'id' ? 'Nomor tidak terdaftar di WhatsApp' : 'Number not registered on WhatsApp');
-      }
-
-      inputEl = document.querySelector('#main footer div[contenteditable="true"]') ||
-                document.querySelector('footer div[role="textbox"]');
-
-      if (inputEl) break;
+    if (cooldownInput) {
+      cooldownInput.onchange = (e) => {
+        const val = clampNumber(e.target.value, 1, 1440, 5);
+        e.target.value = val;
+        settings.autoResponderCooldown = val;
+        saveSettings();
+      };
     }
 
-    if (!inputEl) {
-      throw new Error(currentLang === 'id' ? 'Kolom input chat tidak merespons' : 'Chat input box timed out');
+    function matchLabel(type) {
+      const t = getI18n();
+      if (type === 'exact') return t.autoReply.matchExact;
+      if (type === 'startsWith') return t.autoReply.matchStartsWith;
+      if (type === 'word') return t.autoReply.matchWord;
+      return t.autoReply.matchContains;
     }
 
-    inputEl.focus();
-    document.execCommand('insertText', false, text);
-    await sleep(400);
-
-    const sendBtn = document.querySelector('#main footer button span[data-icon="send"]') ||
-                    document.querySelector('footer span[data-icon="send"]') ||
-                    document.querySelector('footer button[aria-label="Send" i]') ||
-                    document.querySelector('footer button[aria-label="Kirim" i]');
-
-    if (sendBtn) {
-      const clickTarget = sendBtn.closest('button') || sendBtn;
-      clickTarget.click();
-    } else {
-      const enterEvent = new KeyboardEvent('keydown', {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        bubbles: true,
-        cancelable: true
-      });
-      inputEl.dispatchEvent(enterEvent);
-    }
-
-    await sleep(600);
-  }
-
-  // ========================================================
-  // Auto-Responder Engine (Incoming Message Observer)
-  // ========================================================
-  function initAutoResponderEngine() {
-    const observer = new MutationObserver((mutations) => {
-      if (!settings.enableAutoResponder || !settings.autoReplyRules || settings.autoReplyRules.length === 0) {
+    function renderRules() {
+      const t = getI18n();
+      if (!settings.autoReplyRules || settings.autoReplyRules.length === 0) {
+        listContainer.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.autoReply.emptyNotice)}</div>`;
         return;
       }
 
-      for (const m of mutations) {
-        for (const node of m.addedNodes) {
-          if (node.nodeType !== Node.ELEMENT_NODE) continue;
-
-          // Check for incoming message container
-          const isIncoming = node.classList?.contains('message-in') ||
-                             node.querySelector?.('.message-in') ||
-                             node.getAttribute?.('data-testid') === 'msg-container';
-
-          if (isIncoming) {
-            const msgEl = node.classList?.contains('message-in') ? node : (node.querySelector('.message-in') || node);
-            if (msgEl.dataset.rkAutoReplied) continue;
-
-            const textEl = msgEl.querySelector('.selectable-text') || msgEl.querySelector('span[dir="ltr"]');
-            if (!textEl) continue;
-
-            const text = (textEl.textContent || '').trim().toLowerCase();
-            if (!text) continue;
-
-            // Find matching rule
-            const matchedRule = settings.autoReplyRules.find(rule => {
-              if (!rule.enabled) return false;
-              const kw = (rule.keyword || '').trim().toLowerCase();
-              if (!kw) return false;
-              if (rule.matchType === 'exact') {
-                return text === kw;
-              }
-              return text.includes(kw);
-            });
-
-            if (matchedRule) {
-              msgEl.dataset.rkAutoReplied = 'true';
-
-              // Get sender or current chat id
-              const chatHeader = document.querySelector('#main header');
-              const titleEl = chatHeader ? chatHeader.querySelector('span[title]') : null;
-              const contactKey = titleEl ? titleEl.title : 'active_chat';
-              const cooldownKey = contactKey + '_' + matchedRule.id;
-
-              const cooldownMs = (settings.autoResponderCooldown || 5) * 60 * 1000;
-              const lastTime = autoReplyCooldownMap.get(cooldownKey) || 0;
-
-              if (Date.now() - lastTime < cooldownMs) {
-                continue; // Cooldown active, skip duplicate reply
-              }
-
-              autoReplyCooldownMap.set(cooldownKey, Date.now());
-
-              // Send reply after natural delay
-              setTimeout(async () => {
-                const inputEl = document.querySelector('#main footer div[contenteditable="true"]') ||
-                                document.querySelector('footer div[role="textbox"]');
-                if (inputEl) {
-                  inputEl.focus();
-                  document.execCommand('insertText', false, matchedRule.replyText);
-                  await sleep(400);
-                  const sendBtn = document.querySelector('#main footer button span[data-icon="send"]') ||
-                                  document.querySelector('footer span[data-icon="send"]');
-                  if (sendBtn) {
-                    (sendBtn.closest('button') || sendBtn).click();
-                  } else {
-                    inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
-                  }
-                  const t = getI18n();
-                  showToast(t.autoReply.title, t.autoReply.toastSent + matchedRule.keyword, 'online');
-                }
-              }, 1200);
-            }
-          }
-        }
-      }
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  // ========================================================
-  // Header Button & Profile Switcher Injection
-  // ========================================================
-  function injectHeaderButton() {
-    if (document.getElementById('xenowaHeaderBtn')) return;
-
-    const header = document.querySelector('#side header');
-    if (!header) return;
-
-    const actionContainer = header.querySelector('div:last-child') || header;
-
-    const btn = document.createElement('button');
-    btn.id = 'xenowaHeaderBtn';
-    btn.className = 'rk-header-btn';
-    btn.setAttribute('aria-label', 'Pengaturan XenoWA');
-    btn.setAttribute('title', t.headerBtnTooltip);
-
-    btn.innerHTML = `
-      <img src="${XENOWA_LOGO_B64}" alt="XenoWA" style="width: 22px; height: 22px; border-radius: 4px; display: block;">
-    `;
-
-    btn.onclick = () => openSettingsModal('featuresTab');
-
-    const t = getI18n();
-
-    // Multi-Account Profile Pill
-    const profileId = window.__XENOWA_PROFILE_ID || '1';
-    const profileWrapper = document.createElement('div');
-    profileWrapper.className = 'xenowa-profile-wrapper';
-
-    profileWrapper.innerHTML = `
-      <div class="xenowa-profile-pill" id="xenowaProfilePill" title="${t.profiles.switchTitle}">
-        <span>${t.profiles.pillLabel} ${profileId}</span>
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M7 10l5 5 5-5z"/></svg>
-      </div>
-      <div class="xenowa-profile-menu" id="xenowaProfileMenu">
-        <div class="xenowa-profile-item ${profileId === '1' ? 'active' : ''}" data-profile="1">${t.profiles.p1}</div>
-        <div class="xenowa-profile-item ${profileId === '2' ? 'active' : ''}" data-profile="2">${t.profiles.p2}</div>
-        <div class="xenowa-profile-item ${profileId === '3' ? 'active' : ''}" data-profile="3">${t.profiles.p3}</div>
-      </div>
-    `;
-
-    const pill = profileWrapper.querySelector('#xenowaProfilePill');
-    const menu = profileWrapper.querySelector('#xenowaProfileMenu');
-
-    pill.onclick = (e) => {
-      e.stopPropagation();
-      menu.classList.toggle('open');
-    };
-
-    document.addEventListener('click', () => {
-      menu.classList.remove('open');
-    });
-
-    profileWrapper.querySelectorAll('.xenowa-profile-item').forEach(item => {
-      item.onclick = (e) => {
-        e.stopPropagation();
-        menu.classList.remove('open');
-        const pId = item.dataset.profile;
-        if (window.electronAPI && window.electronAPI.openProfile) {
-          window.electronAPI.openProfile(pId);
-        }
-      };
-    });
-
-    actionContainer.prepend(profileWrapper);
-    actionContainer.prepend(btn);
-  }
-
-  // ========================================================
-  // Chat Category Filter Bar Injection
-  // ========================================================
-  function injectChatFilterBar() {
-    if (document.getElementById('xenowaChatFiltersBar')) return;
-    if (!settings.enableChatFilters) return;
-
-    const side = document.querySelector('#side');
-    if (!side) return;
-
-    const searchBar = side.querySelector('div[data-testid="chat-list-search"]') ||
-                      side.querySelector('div[contenteditable="true"]')?.closest('div[tabindex="-1"]') ||
-                      side.querySelector('header');
-    if (!searchBar) return;
-
-    const bar = document.createElement('div');
-    bar.id = 'xenowaChatFiltersBar';
-    bar.className = 'rk-chat-filters-bar';
-
-    const filters = [
-      { id: 'all', label: currentLang === 'id' ? 'Semua' : 'All' },
-      { id: 'unread', label: currentLang === 'id' ? 'Belum Dibaca' : 'Unread' },
-      { id: 'groups', label: currentLang === 'id' ? 'Grup' : 'Groups' },
-      { id: 'personal', label: currentLang === 'id' ? 'Pribadi' : 'Personal' }
-    ];
-
-    bar.innerHTML = filters.map(f => `
-      <button class="rk-filter-pill-btn ${activeChatFilter === f.id ? 'active' : ''}" data-filter="${f.id}">
-        ${f.label}
-      </button>
-    `).join('');
-
-    bar.querySelectorAll('.rk-filter-pill-btn').forEach(btn => {
-      btn.onclick = () => {
-        bar.querySelectorAll('.rk-filter-pill-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        activeChatFilter = btn.dataset.filter;
-        applyChatFilter(activeChatFilter);
-      };
-    });
-
-    searchBar.parentNode.insertBefore(bar, searchBar.nextSibling);
-  }
-
-  function applyChatFilter(filterId) {
-    const chatList = document.querySelectorAll('#pane-side div[role="listitem"]');
-    chatList.forEach(chat => {
-      if (filterId === 'all') {
-        chat.style.display = '';
-        return;
-      }
-      const hasUnread = chat.querySelector('span[data-testid="icon-unread-count"]') ||
-                        chat.querySelector('span[aria-label*="unread" i]') ||
-                        chat.querySelector('span[aria-label*="belum dibaca" i]');
-      const isGroup = chat.querySelector('span[data-testid="default-group"]') ||
-                      chat.querySelector('span[data-icon="default-group"]');
-
-      if (filterId === 'unread') {
-        chat.style.display = hasUnread ? '' : 'none';
-      } else if (filterId === 'groups') {
-        chat.style.display = isGroup ? '' : 'none';
-      } else if (filterId === 'personal') {
-        chat.style.display = !isGroup ? '' : 'none';
-      }
-    });
-  }
-
-  // ========================================================
-  // Autotext Quick Replies Inline Selector
-  // ========================================================
-  function initQuickReplies() {
-    let popup = null;
-
-    document.addEventListener('input', (e) => {
-      if (!settings.enableQuickReplies) return;
-      const target = e.target;
-      if (!target || !target.matches('div[contenteditable="true"]')) return;
-
-      const text = target.innerText || target.textContent || '';
-      const match = text.match(/\/([a-zA-Z0-9_-]*)$/);
-
-      if (match) {
-        const query = match[1].toLowerCase();
-        const matches = settings.quickReplies.filter(q =>
-          q.trigger.toLowerCase().replace('/', '').startsWith(query)
-        );
-
-        if (matches.length > 0) {
-          showQuickReplyPopup(target, matches);
-        } else {
-          hideQuickReplyPopup();
-        }
-      } else {
-        hideQuickReplyPopup();
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (!popup) return;
-      if (e.key === 'Escape') {
-        hideQuickReplyPopup();
-      }
-    });
-
-    function showQuickReplyPopup(inputTarget, matches) {
-      hideQuickReplyPopup();
-
-      popup = document.createElement('div');
-      popup.id = 'xenowaQuickReplyPopup';
-      popup.className = 'rk-quick-reply-popup';
-
-      popup.innerHTML = matches.map((m, idx) => `
-        <div class="rk-quick-reply-item ${idx === 0 ? 'selected' : ''}" data-text="${escapeHtml(m.text)}">
-          <div class="rk-quick-reply-trigger">${escapeHtml(m.trigger)}</div>
-          <div class="rk-quick-reply-preview">${escapeHtml(m.text)}</div>
+      listContainer.innerHTML = settings.autoReplyRules.map((rule) => `
+        <div class="rk-autoreply-item" data-id="${escapeHtml(rule.id)}">
+          <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+            <label class="rk-switch" style="transform:scale(0.82); margin:0;">
+              <input type="checkbox" class="rk-rule-toggle" data-id="${escapeHtml(rule.id)}" ${rule.enabled ? 'checked' : ''}>
+              <span class="rk-slider"></span>
+            </label>
+            <span class="rk-autoreply-keyword">${escapeHtml(rule.keyword)}</span>
+            <span class="rk-match-pill">${escapeHtml(matchLabel(rule.matchType))}</span>
+            ${(Number(rule.hits) || 0) > 0 ? `<span class="rk-match-pill">${escapeHtml(t.autoReply.hitsLabel.replace('{count}', rule.hits))}</span>` : ''}
+          </div>
+          <div class="rk-autoreply-text" title="${escapeHtml(rule.replyText)}">${escapeHtml(rule.replyText)}</div>
+          <div style="display:flex; gap:5px; flex-shrink:0;">
+            <button type="button" class="rk-action-icon-btn edit-rule-btn" data-id="${escapeHtml(rule.id)}">${escapeHtml(t.autotext.editBtn)}</button>
+            <button type="button" class="rk-action-icon-btn delete delete-rule-btn" data-id="${escapeHtml(rule.id)}">${escapeHtml(t.autotext.deleteBtn)}</button>
+          </div>
         </div>
       `).join('');
 
-      document.body.appendChild(popup);
+      listContainer.querySelectorAll('.rk-rule-toggle').forEach((sw) => {
+        sw.onchange = (e) => {
+          const rule = settings.autoReplyRules.find((r) => r.id === sw.dataset.id);
+          if (rule) {
+            rule.enabled = e.target.checked;
+            saveSettings();
+          }
+        };
+      });
 
-      const rect = inputTarget.getBoundingClientRect();
-      popup.style.left = `${rect.left}px`;
-      popup.style.bottom = `${window.innerHeight - rect.top + 8}px`;
+      listContainer.querySelectorAll('.edit-rule-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const rule = settings.autoReplyRules.find((r) => r.id === btn.dataset.id);
+          if (!rule) return;
+          editRuleId.value = rule.id;
+          inputKeyword.value = rule.keyword;
+          selectMatchType.value = rule.matchType || 'contains';
+          inputReplyText.value = rule.replyText;
+          formError.textContent = '';
+          cancelRuleBtn.style.display = 'inline-flex';
+          inputKeyword.focus();
+        };
+      });
 
-      popup.querySelectorAll('.rk-quick-reply-item').forEach(item => {
-        item.onclick = () => {
-          insertTemplateText(inputTarget, item.dataset.text);
-          hideQuickReplyPopup();
+      listContainer.querySelectorAll('.delete-rule-btn').forEach((btn) => {
+        btn.onclick = async () => {
+          const rule = settings.autoReplyRules.find((r) => r.id === btn.dataset.id);
+          if (!rule) return;
+          const tNow = getI18n();
+          const confirmed = await showConfirmDialog(
+            tNow.tabs.autoReply,
+            tNow.autoReply.deleteConfirm.replace('{keyword}', rule.keyword),
+            { confirmLabel: tNow.autotext.deleteBtn, danger: true }
+          );
+          if (!confirmed) return;
+          settings.autoReplyRules = settings.autoReplyRules.filter((r) => r.id !== rule.id);
+          saveSettings();
+          renderRules();
+          showToast(tNow.autoReply.title, tNow.autoReply.toastDeleted, 'online');
         };
       });
     }
 
-    function hideQuickReplyPopup() {
-      if (popup) {
-        popup.remove();
-        popup = null;
+    renderRules();
+
+    cancelRuleBtn.onclick = () => {
+      editRuleId.value = '';
+      inputKeyword.value = '';
+      inputReplyText.value = '';
+      formError.textContent = '';
+      cancelRuleBtn.style.display = 'none';
+    };
+
+    saveRuleBtn.onclick = () => {
+      const t = getI18n();
+      const keyword = inputKeyword.value.trim();
+      const matchType = selectMatchType.value;
+      const replyText = inputReplyText.value.trim();
+      const id = editRuleId.value;
+
+      if (!keyword || !replyText) {
+        formError.textContent = t.autoReply.validationErr;
+        return;
       }
-    }
 
-    function insertTemplateText(inputTarget, text) {
-      inputTarget.focus();
-      document.execCommand('selectAll', false, null);
-      document.execCommand('delete', false, null);
-      document.execCommand('insertText', false, text);
-    }
-  }
-
-  // ========================================================
-  // Story / Status Incognito Interceptor
-  // ========================================================
-  function initIncognitoInterceptor() {
-    if (window._xenowaIncognitoInitialized) return;
-    window._xenowaIncognitoInitialized = true;
-
-    // Hook WebSocket to suppress status view receipts
-    const originalSend = WebSocket.prototype.send;
-    WebSocket.prototype.send = function (data) {
-      if (settings.incognitoStatus && typeof data === 'string') {
-        if (data.includes('"action":"status"') || data.includes('readreceipt') || data.includes('receipt')) {
-          if (data.includes('status@broadcast')) {
-            return; // Dropped status view receipt
-          }
+      if (id) {
+        const rule = settings.autoReplyRules.find((r) => r.id === id);
+        if (rule) {
+          rule.keyword = keyword;
+          rule.matchType = matchType;
+          rule.replyText = replyText;
         }
+      } else {
+        settings.autoReplyRules.push({
+          id: `ar_${Date.now()}`,
+          keyword,
+          matchType,
+          replyText,
+          enabled: true
+        });
       }
-      return originalSend.apply(this, arguments);
+
+      saveSettings();
+      cancelRuleBtn.click();
+      renderRules();
+      showToast(t.autoReply.title, t.autoReply.toastSaved, 'online');
+    };
+
+    const runSimulation = () => {
+      const t = getI18n();
+      const sample = (testInput.value || '').trim();
+      if (!sample) {
+        testResult.textContent = '';
+        return;
+      }
+      const matched = matchAutoReplyRule(sample, settings.autoReplyRules);
+      if (!matched) {
+        testResult.style.color = 'var(--rk-text-secondary)';
+        testResult.textContent = t.autoReply.testNoMatch;
+      } else {
+        testResult.style.color = 'var(--rk-emerald)';
+        testResult.textContent = t.autoReply.testMatched
+          .replace('{keyword}', matched.keyword)
+          .replace('{type}', matchLabel(matched.matchType))
+          .replace('{reply}', formatTemplate(resolveSpintax(matched.replyText)));
+      }
+    };
+
+    backdrop.querySelector('#rkAutoReplyTestBtn').onclick = runSimulation;
+    testInput.onkeydown = (e) => {
+      if (e.key === 'Enter') runSimulation();
     };
   }
 
-  // ========================================================
-  // 1-Click Status Downloader
-  // ========================================================
-  function observeStoryViewer() {
-    const observer = new MutationObserver(() => {
-      if (!settings.enableStoryDownload) return;
+  // ---- TAB 6: Contact & Group Exporter ----
+  function initExportSuite(backdrop) {
+    const fetchGroupBtn = backdrop.querySelector('#rkFetchGroupMembersBtn');
+    const fetchChatsBtn = backdrop.querySelector('#rkFetchChatContactsBtn');
+    const resultsSection = backdrop.querySelector('#rkExportResultsSection');
+    const tableBody = backdrop.querySelector('#rkExportTableBody');
+    const countBadge = backdrop.querySelector('#rkExportCountBadge');
+    const searchInput = backdrop.querySelector('#rkExportSearch');
 
-      const storyContainer = document.querySelector('div[data-testid="status-v3-main"]') ||
-                             document.querySelector('div[aria-label="Status view" i]') ||
-                             document.querySelector('div[role="region"][aria-label*="Status" i]');
-
-      if (!storyContainer) return;
-      if (document.getElementById('xenowaStoryDownloadBtn')) return;
-
-      const mediaEl = storyContainer.querySelector('video') || storyContainer.querySelector('img');
-      if (!mediaEl) return;
-
-      const downloadBtn = document.createElement('button');
-      downloadBtn.id = 'xenowaStoryDownloadBtn';
-      downloadBtn.className = 'rk-status-download-btn';
-      downloadBtn.title = 'Unduh Status';
-      downloadBtn.innerHTML = `
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-          <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
-        </svg>
-      `;
-
-      downloadBtn.onclick = (e) => {
-        e.stopPropagation();
-        triggerMediaDownload(mediaEl);
-      };
-
-      storyContainer.appendChild(downloadBtn);
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  function triggerMediaDownload(mediaEl) {
-    const src = mediaEl.src;
-    if (!src) return;
-
-    const isVideo = mediaEl.tagName.toLowerCase() === 'video';
-    const ext = isVideo ? 'mp4' : 'jpg';
-    const filename = `status_${Date.now()}.${ext}`;
-
-    const a = document.createElement('a');
-    a.href = src;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => a.remove(), 1000);
-  }
-
-  // ========================================================
-  // Voice Notes Controls & Download
-  // ========================================================
-  function observeVoiceNotes() {
-    const observer = new MutationObserver(() => {
-      if (!settings.enhanceVoiceNotes) return;
-
-      document.querySelectorAll('audio').forEach(audio => {
-        const container = audio.closest('div[data-testid="audio-player"]') || audio.parentElement;
-        if (!container || container.dataset.rkVnEnhanced) return;
-        container.dataset.rkVnEnhanced = 'true';
-
-        const btn = document.createElement('button');
-        btn.className = 'rk-vn-download-btn';
-        btn.title = 'Unduh Voice Note';
-        btn.innerHTML = `
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
-            <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
-          </svg>
-        `;
-
-        btn.onclick = (e) => {
-          e.stopPropagation();
-          const src = audio.src;
-          if (src) {
-            const a = document.createElement('a');
-            a.href = src;
-            a.download = `voicenote_${Date.now()}.ogg`;
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => a.remove(), 1000);
-          }
-        };
-
-        container.appendChild(btn);
-      });
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  // ========================================================
-  // View Once Unlocker
-  // ========================================================
-  function observeViewOnceMessages() {
-    const observer = new MutationObserver(() => {
-      if (!settings.unlockViewOnce) return;
-
-      document.querySelectorAll('div[data-testid="msg-container"]').forEach(container => {
-        if (container.dataset.rkProcessed) return;
-
-        const isViewOnce = container.querySelector('span[data-icon="view-once"]') ||
-                           container.innerText.includes('1 photo') ||
-                           container.innerText.includes('1 video') ||
-                           container.querySelector('div[aria-label*="View Once" i]') ||
-                           container.querySelector('div[aria-label*="Sekali Lihat" i]');
-
-        if (isViewOnce) {
-          container.dataset.rkProcessed = 'true';
-
-          const img = container.querySelector('img');
-          const video = container.querySelector('video');
-          const mediaSrc = img ? img.src : (video ? video.src : null);
-
-          const t = getI18n();
-          const btn = document.createElement('button');
-          btn.className = 'rk-vo-button';
-          btn.innerHTML = `
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
-              <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>
-            </svg>
-            <span>${t.vo.replayBtn}</span>
-          `;
-
-          btn.onclick = (e) => {
-            e.stopPropagation();
-            openMediaLightbox(mediaSrc, img, video);
-          };
-
-          container.appendChild(btn);
-        }
-      });
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  function openMediaLightbox(src, imgEl, videoEl) {
-    const t = getI18n();
-    const finalSrc = src || (imgEl ? imgEl.src : null);
-    if (!finalSrc) {
-      alert(t.vo.loadingNotice);
-      return;
+    function getFilteredContacts() {
+      const q = (activeExportSearch || '').trim().toLowerCase();
+      if (!q) return exportedContactsList;
+      return exportedContactsList.filter(
+        (c) => (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q)
+      );
     }
 
-    const backdrop = document.createElement('div');
-    backdrop.className = 'rk-vo-modal-backdrop';
+    function renderExportTable() {
+      const t = getI18n();
+      const list = getFilteredContacts();
+      countBadge.textContent = t.export.countLabel.replace('{count}', list.length);
+      tableBody.innerHTML = list.map((c, i) => `
+        <tr>
+          <td style="color:var(--rk-text-secondary);">${i + 1}</td>
+          <td>${escapeHtml(c.name || t.export.unnamed)}</td>
+          <td style="font-family:var(--rk-mono); color:var(--rk-emerald);">${escapeHtml(c.phone)}</td>
+          <td style="color:var(--rk-text-secondary);">${escapeHtml(c.role || t.export.roleContact)}</td>
+        </tr>
+      `).join('');
+      resultsSection.style.display = 'block';
+    }
 
-    const isVideo = (videoEl !== null) || finalSrc.includes('.mp4');
+    if (searchInput) {
+      searchInput.oninput = () => {
+        activeExportSearch = searchInput.value;
+        renderExportTable();
+      };
+    }
+
+    fetchGroupBtn.onclick = async () => {
+      const t = getI18n();
+      const chatHeader = document.querySelector('#main header');
+      if (!chatHeader) {
+        showToast(t.export.groupTitle, t.export.noGroupOpenAlert, 'warn');
+        return;
+      }
+
+      fetchGroupBtn.textContent = t.export.fetchGroupLoading;
+      fetchGroupBtn.disabled = true;
+
+      try {
+        const extracted = new Map();
+
+        // Method A: Visible header subtitle numbers
+        const subtitleEl = chatHeader.querySelector('span[title]');
+        if (subtitleEl && subtitleEl.title) {
+          subtitleEl.title.split(',').forEach((part) => {
+            const clean = normalizePhone(part, settings.defaultCountryCode);
+            if (clean.length >= 8 && clean.length <= 16) {
+              extracted.set(clean, { phone: clean, name: part.trim(), role: t.export.roleMember });
+            }
+          });
+        }
+
+        // Method B: Specifically target group/chat info drawer (avoid generic <section>)
+        let drawer = document.querySelector('[data-testid="group-info-drawer"]') ||
+                     document.querySelector('[data-testid="chat-info-drawer"]');
+
+        if (!drawer) {
+          chatHeader.click();
+          await sleep(650);
+          drawer = document.querySelector('[data-testid="group-info-drawer"]') ||
+                   document.querySelector('[data-testid="chat-info-drawer"]');
+        }
+
+        if (drawer) {
+          drawer.querySelectorAll('div[role="listitem"]').forEach((item) => {
+            const text = item.textContent || '';
+            const match = text.match(/(\+?\d[\d\s\-()]{7,}\d)/);
+            if (!match) return;
+            const clean = normalizePhone(match[1], settings.defaultCountryCode);
+            if (clean.length < 8 || clean.length > 16) return;
+
+            const nameEl = item.querySelector('span[title]') || item.querySelector('span[dir="auto"]');
+            const rawName = nameEl ? (nameEl.title || nameEl.textContent || '').trim() : '';
+            const isAdmin = /\badmin\b/i.test(text);
+
+            extracted.set(clean, {
+              phone: clean,
+              name: rawName && rawName !== match[1].trim() ? rawName : t.export.roleContact,
+              role: isAdmin ? t.export.roleAdmin : t.export.roleMember
+            });
+          });
+        }
+
+        const list = Array.from(extracted.values());
+        if (list.length === 0) {
+          showToast(t.export.groupTitle, t.export.noMembersFound, 'warn', { duration: 5000 });
+        } else {
+          exportedContactsList = list;
+          activeExportSearch = '';
+          if (searchInput) searchInput.value = '';
+          renderExportTable();
+          showToast(t.export.groupTitle, t.export.membersFoundToast.replace('{count}', list.length), 'online');
+        }
+      } catch (err) {
+        showToast(t.export.groupTitle, t.export.fetchErrorPrefix + err.message, 'error');
+      } finally {
+        fetchGroupBtn.textContent = getI18n().export.fetchGroupBtn;
+        fetchGroupBtn.disabled = false;
+      }
+    };
+
+    fetchChatsBtn.onclick = () => {
+      const t = getI18n();
+      fetchChatsBtn.textContent = t.export.fetchChatsLoading;
+      fetchChatsBtn.disabled = true;
+
+      try {
+        const extracted = new Map();
+        document.querySelectorAll('#pane-side div[role="listitem"]').forEach((item) => {
+          const titleEl = item.querySelector('span[title]') || item.querySelector('span[dir="auto"]');
+          if (!titleEl) return;
+          const rawTitle = (titleEl.title || titleEl.textContent || '').trim();
+          const digitsOnly = rawTitle.replace(/[^\d+]/g, '');
+          if (/^\+?\d{8,15}$/.test(digitsOnly)) {
+            const clean = normalizePhone(digitsOnly, settings.defaultCountryCode);
+            if (clean.length >= 8) {
+              extracted.set(clean, { phone: clean, name: rawTitle, role: t.export.roleContact });
+            }
+          }
+        });
+
+        const list = Array.from(extracted.values());
+        if (list.length === 0) {
+          showToast(t.export.chatTitle, t.export.noChatsFound, 'warn');
+        } else {
+          exportedContactsList = list;
+          activeExportSearch = '';
+          if (searchInput) searchInput.value = '';
+          renderExportTable();
+          showToast(t.export.chatTitle, t.export.membersFoundToast.replace('{count}', list.length), 'online');
+        }
+      } catch (err) {
+        showToast(t.export.chatTitle, t.export.fetchErrorPrefix + err.message, 'error');
+      } finally {
+        fetchChatsBtn.textContent = getI18n().export.fetchChatsBtn;
+        fetchChatsBtn.disabled = false;
+      }
+    };
+
+    backdrop.querySelector('#rkDownloadCsvBtn').onclick = () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      const t = getI18n();
+      const csv = csvFromRows(
+        [t.export.tableColName, t.export.tableColPhone, t.export.tableColRole],
+        list.map((c) => [c.name || '', c.phone, c.role || ''])
+      );
+      downloadFile(csv, `xenowa-contacts-${Date.now()}.csv`, 'text/csv;charset=utf-8;');
+    };
+
+    backdrop.querySelector('#rkDownloadTxtBtn').onclick = () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      downloadFile(list.map((c) => c.phone).join('\n'), `xenowa-numbers-${Date.now()}.txt`, 'text/plain;charset=utf-8;');
+    };
+
+    backdrop.querySelector('#rkDownloadVcfBtn').onclick = () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      downloadFile(vcardFromContacts(list), `xenowa-contacts-${Date.now()}.vcf`, 'text/vcard;charset=utf-8;');
+    };
+
+    backdrop.querySelector('#rkCopyExportBtn').onclick = async () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      await copyToClipboard(list.map((c) => c.phone).join('\n'));
+      const t = getI18n();
+      showToast(t.tabs.export, t.export.copiedToast.replace('{count}', list.length), 'online');
+    };
+
+    backdrop.querySelector('#rkExportToBlastBtn').onclick = () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      const blastTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="blastTab"]');
+      const blastNumbers = backdrop.querySelector('#rkBlastNumbers');
+      if (blastTabBtn && blastNumbers) {
+        blastNumbers.value = list.map((c) => c.phone).join('\n');
+        blastNumbers.dispatchEvent(new Event('input'));
+        blastTabBtn.click();
+        const t = getI18n();
+        showToast(t.tabs.export, t.export.transferredToast.replace('{count}', list.length).replace('{tab}', t.tabs.blast), 'online');
+      }
+    };
+
+    backdrop.querySelector('#rkExportToCheckerBtn').onclick = () => {
+      const list = getFilteredContacts();
+      if (list.length === 0) return;
+      const checkerTabBtn = backdrop.querySelector('.rk-tab-button[data-tab="checkerTab"]');
+      const checkerNumbers = backdrop.querySelector('#rkCheckerInputNumbers');
+      if (checkerTabBtn && checkerNumbers) {
+        checkerNumbers.value = list.map((c) => c.phone).join('\n');
+        checkerNumbers.dispatchEvent(new Event('input'));
+        checkerTabBtn.click();
+        const t = getI18n();
+        showToast(t.tabs.export, t.export.transferredToast.replace('{count}', list.length).replace('{tab}', t.tabs.checker), 'online');
+      }
+    };
+  }
+
+  // ---- TAB 7: Contact Notes (Mini Local CRM) ----
+  function initNotesSuite(backdrop) {
+    const listEl = backdrop.querySelector('#rkNotesList');
+    const countEl = backdrop.querySelector('#rkNotesCount');
+    const searchInput = backdrop.querySelector('#rkNotesSearch');
+    const tagFilter = backdrop.querySelector('#rkNotesTagFilter');
+    const editId = backdrop.querySelector('#rkEditNoteId');
+    const contactInput = backdrop.querySelector('#rkNoteContactInput');
+    const phoneInput = backdrop.querySelector('#rkNotePhoneInput');
+    const tagSelect = backdrop.querySelector('#rkNoteTagSelect');
+    const textInput = backdrop.querySelector('#rkNoteTextInput');
+    const formError = backdrop.querySelector('#rkNoteFormError');
+    const cancelBtn = backdrop.querySelector('#rkCancelNoteBtn');
+
+    function renderNotes() {
+      const t = getI18n();
+      const notes = Array.isArray(settings.contactNotes) ? settings.contactNotes : [];
+      countEl.textContent = String(notes.length);
+
+      const q = (searchInput.value || '').trim().toLowerCase();
+      const selectedTag = tagFilter.value || 'all';
+
+      const filtered = notes.filter((n) => {
+        if (selectedTag !== 'all' && n.tag !== selectedTag) return false;
+        if (!q) return true;
+        return (
+          n.contact.toLowerCase().includes(q) ||
+          (n.phone || '').toLowerCase().includes(q) ||
+          n.note.toLowerCase().includes(q)
+        );
+      });
+
+      if (notes.length === 0) {
+        listEl.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.notes.emptyNotice)}</div>`;
+        return;
+      }
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.notes.noMatchNotice)}</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((n) => {
+        const tagLabel = t.notes.tags[n.tag] || n.tag;
+        const when = new Date(n.updatedAt).toLocaleString();
+        return `
+          <div class="rk-note-card" data-note-id="${escapeHtml(n.id)}">
+            <div class="rk-note-header">
+              <div class="rk-note-meta">
+                <span class="rk-note-contact">${escapeHtml(n.contact)}</span>
+                ${n.phone ? `<span class="rk-note-phone">${escapeHtml(n.phone)}</span>` : ''}
+                <span class="rk-tag-badge ${escapeHtml(n.tag)}">${escapeHtml(tagLabel)}</span>
+              </div>
+              <div style="display:flex; gap:5px;">
+                <button type="button" class="rk-action-icon-btn edit-note-btn" data-id="${escapeHtml(n.id)}">${escapeHtml(t.autotext.editBtn)}</button>
+                <button type="button" class="rk-action-icon-btn delete delete-note-btn" data-id="${escapeHtml(n.id)}">${escapeHtml(t.autotext.deleteBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-note-body">${escapeHtml(n.note)}</div>
+            <div class="rk-note-time">${escapeHtml(when)}</div>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.edit-note-btn').forEach((btn) => {
+        btn.onclick = () => {
+          const item = (settings.contactNotes || []).find((n) => n.id === btn.dataset.id);
+          if (!item) return;
+          editId.value = item.id;
+          contactInput.value = item.contact;
+          phoneInput.value = item.phone || '';
+          tagSelect.value = item.tag || 'general';
+          textInput.value = item.note;
+          formError.textContent = '';
+          cancelBtn.style.display = 'inline-flex';
+          textInput.focus();
+        };
+      });
+
+      listEl.querySelectorAll('.delete-note-btn').forEach((btn) => {
+        btn.onclick = async () => {
+          const item = (settings.contactNotes || []).find((n) => n.id === btn.dataset.id);
+          if (!item) return;
+          const tNow = getI18n();
+          const confirmed = await showConfirmDialog(
+            tNow.tabs.notes,
+            tNow.notes.deleteConfirm.replace('{contact}', item.contact),
+            { confirmLabel: tNow.autotext.deleteBtn, danger: true }
+          );
+          if (!confirmed) return;
+          settings.contactNotes = (settings.contactNotes || []).filter((n) => n.id !== item.id);
+          saveSettings();
+          renderNotes();
+          showToast(tNow.tabs.notes, tNow.notes.deletedToast, 'online');
+        };
+      });
+    }
+
+    const resetForm = () => {
+      editId.value = '';
+      contactInput.value = '';
+      phoneInput.value = '';
+      tagSelect.value = 'general';
+      textInput.value = '';
+      formError.textContent = '';
+      cancelBtn.style.display = 'none';
+    };
+
+    backdrop.querySelector('#rkUseActiveChatBtn').onclick = () => {
+      const title = getActiveChatHeaderTitle();
+      if (!title) {
+        showToast(getI18n().tabs.notes, getI18n().notes.noActiveChatToast, 'warn');
+        return;
+      }
+      contactInput.value = title;
+      const digits = title.replace(/[^\d+]/g, '');
+      if (/^\+?\d{7,16}$/.test(digits)) {
+        phoneInput.value = normalizePhone(digits, settings.defaultCountryCode);
+      }
+      textInput.focus();
+    };
+
+    cancelBtn.onclick = resetForm;
+
+    backdrop.querySelector('#rkSaveNoteBtn').onclick = () => {
+      const t = getI18n();
+      const contact = contactInput.value.trim();
+      const phone = phoneInput.value.trim().replace(/[^\d+]/g, '');
+      const tag = CONTACT_NOTE_TAGS.includes(tagSelect.value) ? tagSelect.value : 'general';
+      const note = textInput.value.trim();
+
+      if (!contact || !note) {
+        formError.textContent = t.notes.validationErr;
+        return;
+      }
+
+      if (!Array.isArray(settings.contactNotes)) settings.contactNotes = [];
+      const id = editId.value;
+      if (id) {
+        const existing = settings.contactNotes.find((n) => n.id === id);
+        if (existing) {
+          existing.contact = contact;
+          existing.phone = phone;
+          existing.tag = tag;
+          existing.note = note;
+          existing.updatedAt = new Date().toISOString();
+        }
+      } else {
+        settings.contactNotes.unshift({
+          id: `note_${Date.now()}`,
+          contact,
+          phone,
+          tag,
+          note,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      saveSettings();
+      resetForm();
+      renderNotes();
+      showToast(t.tabs.notes, t.notes.savedToast, 'online');
+    };
+
+    backdrop.querySelector('#rkExportNotesCsvBtn').onclick = () => {
+      const notes = settings.contactNotes || [];
+      if (notes.length === 0) return;
+      const csv = csvFromRows(
+        ['Contact', 'Phone', 'Tag', 'Note', 'UpdatedAt'],
+        notes.map((n) => [n.contact, n.phone || '', n.tag, n.note, n.updatedAt])
+      );
+      downloadFile(csv, `xenowa-notes-${Date.now()}.csv`, 'text/csv;charset=utf-8;');
+    };
+
+    searchInput.oninput = renderNotes;
+    tagFilter.onchange = renderNotes;
+    renderNotes();
+
+    // Local Desktop Reminders section inside Notes tab
+    const remTitleInput = backdrop.querySelector('#rkReminderTitleInput');
+    const remPhoneInput = backdrop.querySelector('#rkReminderPhoneInput');
+    const remDueInput = backdrop.querySelector('#rkReminderDueInput');
+    const remError = backdrop.querySelector('#rkReminderFormError');
+    const remListEl = backdrop.querySelector('#rkRemindersList');
+
+    if (remDueInput && !remDueInput.value) {
+      remDueInput.value = buildQuickReminderLocalValue('1h');
+    }
+
+    backdrop.querySelectorAll('.rk-quick-time-chip').forEach((chip) => {
+      chip.onclick = () => {
+        if (remDueInput) {
+          remDueInput.value = buildQuickReminderLocalValue(chip.dataset.preset);
+        }
+      };
+    });
+
+    const renderReminders = () => {
+      if (!remListEl) return;
+      const t = getI18n();
+      const list = Array.isArray(settings.reminders) ? settings.reminders : [];
+      if (list.length === 0) {
+        remListEl.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.notes.reminderEmpty)}</div>`;
+        return;
+      }
+      remListEl.innerHTML = list.map((r) => `
+        <div class="rk-note-card" data-rem-id="${escapeHtml(r.id)}">
+          <div class="rk-note-header">
+            <div class="rk-note-meta">
+              <span class="rk-note-contact">${escapeHtml(r.title)}</span>
+              ${r.phone ? `<span class="rk-note-phone">+${escapeHtml(r.phone.replace(/^\+/, ''))}</span>` : ''}
+              <span class="rk-tag-badge ${r.fired ? 'paid' : 'followup'}">${escapeHtml(r.fired ? t.notes.reminderFiredBadge : t.notes.reminderPendingBadge)}</span>
+            </div>
+            <div style="display:flex; gap:5px;">
+              ${r.phone ? `<button type="button" class="rk-action-icon-btn open-rem-chat-btn" data-phone="${escapeHtml(r.phone)}">${escapeHtml(t.notes.reminderOpenChatBtn)}</button>` : ''}
+              <button type="button" class="rk-action-icon-btn delete del-rem-btn" data-id="${escapeHtml(r.id)}">${escapeHtml(t.autotext.deleteBtn)}</button>
+            </div>
+          </div>
+          <div class="rk-note-time">${escapeHtml(new Date(r.dueAt).toLocaleString())}</div>
+        </div>
+      `).join('');
+
+      remListEl.querySelectorAll('.open-rem-chat-btn').forEach((btn) => {
+        btn.onclick = () => {
+          openChatForPhone(btn.dataset.phone);
+          backdrop.remove();
+        };
+      });
+      remListEl.querySelectorAll('.del-rem-btn').forEach((btn) => {
+        btn.onclick = () => {
+          settings.reminders = (settings.reminders || []).filter((r) => r.id !== btn.dataset.id);
+          saveSettings();
+          renderReminders();
+        };
+      });
+    };
+
+    const addRemBtn = backdrop.querySelector('#rkAddReminderBtn');
+    if (addRemBtn) {
+      addRemBtn.onclick = () => {
+        const t = getI18n();
+        const title = (remTitleInput?.value || '').trim();
+        const phone = (remPhoneInput?.value || '').trim().replace(/[^\d+]/g, '');
+        const dueMs = Date.parse(remDueInput?.value || '');
+        if (!title || Number.isNaN(dueMs)) {
+          if (remError) remError.textContent = t.notes.reminderValidationErr;
+          return;
+        }
+        if (remError) remError.textContent = '';
+        settings.reminders = sanitizeReminders([
+          ...(settings.reminders || []),
+          { id: `rem_${Date.now()}`, title, phone, dueAt: new Date(dueMs).toISOString(), fired: false }
+        ]);
+        saveSettings();
+        if (remTitleInput) remTitleInput.value = '';
+        if (remPhoneInput) remPhoneInput.value = '';
+        renderReminders();
+        showToast(t.notes.remindersTitle, t.notes.reminderSavedToast, 'online');
+      };
+    }
+
+    renderReminders();
+  }
+
+  // ---- TAB 8: Desktop, Profiles & Diagnostics ----
+  async function initDesktopSuite(backdrop) {
+    const infoGrid = backdrop.querySelector('#rkDesktopInfoGrid');
+    const profilesListEl = backdrop.querySelector('#rkDesktopProfilesList');
+    const minTrayToggle = backdrop.querySelector('#rkToggleMinimizeToTray');
+    const nativeNotifToggle = backdrop.querySelector('#rkToggleNativeNotif');
+    const alwaysOnTopToggle = backdrop.querySelector('#rkToggleAlwaysOnTop');
+    const launchAtLoginToggle = backdrop.querySelector('#rkToggleLaunchAtLogin');
+    const hwAccelToggle = backdrop.querySelector('#rkToggleHwAccel');
+    const spellSelect = backdrop.querySelector('#rkSelectSpellLang');
+    const zoomValueEl = backdrop.querySelector('#rkZoomValue');
+    const openDataBtn = backdrop.querySelector('#rkOpenUserDataBtn');
+    const addProfileInput = backdrop.querySelector('#rkAddProfileName');
+    const addProfileBtn = backdrop.querySelector('#rkAddProfileBtn');
+    const diagListEl = backdrop.querySelector('#rkDiagnosticsList');
+    const copyDiagBtn = backdrop.querySelector('#rkCopyDiagBtn');
+
+    let lastDiagReport = '';
+
+    const info = window.electronAPI?.getAppInfo
+      ? await window.electronAPI.getAppInfo().catch(() => null)
+      : null;
+    const prefs = window.electronAPI?.getDesktopPrefs
+      ? await window.electronAPI.getDesktopPrefs().catch(() => null)
+      : null;
+
+    if (typeof info?.zoomFactor === 'number') {
+      currentZoomFactor = info.zoomFactor;
+    }
+
+    const t = getI18n();
+    const version = info?.version || BOOTSTRAP.appVersion || '2.1.0';
+    const electronVer = info?.electron || BOOTSTRAP.electronVersion || '-';
+    const chromeVer = info?.chrome || BOOTSTRAP.chromeVersion || '-';
+    const nodeVer = info?.node || BOOTSTRAP.nodeVersion || '-';
+
+    if (infoGrid) {
+      infoGrid.innerHTML = `
+        <div class="rk-info-cell"><div class="rk-info-label">${escapeHtml(t.desktop.versionLabel)}</div><div class="rk-info-value">${escapeHtml(version)}</div></div>
+        <div class="rk-info-cell"><div class="rk-info-label">${escapeHtml(t.desktop.profileLabel)}</div><div class="rk-info-value">#${escapeHtml(getActiveProfileId())} ${escapeHtml(getProfileName())}</div></div>
+        <div class="rk-info-cell"><div class="rk-info-label">${escapeHtml(t.desktop.electronLabel)}</div><div class="rk-info-value">${escapeHtml(electronVer)}</div></div>
+        <div class="rk-info-cell"><div class="rk-info-label">${escapeHtml(t.desktop.chromeLabel)}</div><div class="rk-info-value">${escapeHtml(chromeVer)}</div></div>
+        <div class="rk-info-cell"><div class="rk-info-label">${escapeHtml(t.desktop.nodeLabel)}</div><div class="rk-info-value">${escapeHtml(nodeVer)}</div></div>
+      `;
+    }
+
+    const syncZoomLabel = () => {
+      if (zoomValueEl) zoomValueEl.textContent = `${Math.round(currentZoomFactor * 100)}%`;
+    };
+    syncZoomLabel();
+
+    const applyZoom = async (targetZoom) => {
+      const clamped = Math.round(Math.min(2.5, Math.max(0.5, targetZoom)) * 100) / 100;
+      if (window.electronAPI?.setZoom) {
+        const res = await window.electronAPI.setZoom(clamped);
+        if (res?.zoomFactor) currentZoomFactor = res.zoomFactor;
+      } else {
+        currentZoomFactor = clamped;
+      }
+      syncZoomLabel();
+    };
+
+    backdrop.querySelector('#rkZoomOutBtn').onclick = () => applyZoom(currentZoomFactor - 0.1);
+    backdrop.querySelector('#rkZoomInBtn').onclick = () => applyZoom(currentZoomFactor + 0.1);
+    backdrop.querySelector('#rkZoomResetBtn').onclick = () => applyZoom(1.0);
+
+    const bindPrefToggle = (el, key) => {
+      if (!el) return;
+      el.onchange = async (e) => {
+        if (window.electronAPI?.saveDesktopPrefs) {
+          await window.electronAPI.saveDesktopPrefs({ [key]: e.target.checked });
+          showToast(getI18n().tabs.desktop, getI18n().desktop.restartNotice, 'online');
+        }
+      };
+    };
+
+    if (prefs) {
+      if (minTrayToggle) minTrayToggle.checked = Boolean(prefs.minimizeToTray);
+      if (nativeNotifToggle) nativeNotifToggle.checked = Boolean(prefs.nativeNotifications);
+      if (alwaysOnTopToggle) alwaysOnTopToggle.checked = Boolean(prefs.alwaysOnTop);
+      if (launchAtLoginToggle) launchAtLoginToggle.checked = Boolean(prefs.launchAtLogin);
+      if (hwAccelToggle) hwAccelToggle.checked = prefs.hardwareAcceleration !== false;
+      if (spellSelect && Array.isArray(prefs.spellcheckLanguages)) {
+        const joined = prefs.spellcheckLanguages.join(',');
+        if (['id,en-US', 'id', 'en-US'].includes(joined)) {
+          spellSelect.value = joined;
+        }
+      }
+    }
+
+    bindPrefToggle(minTrayToggle, 'minimizeToTray');
+    bindPrefToggle(nativeNotifToggle, 'nativeNotifications');
+    bindPrefToggle(alwaysOnTopToggle, 'alwaysOnTop');
+    bindPrefToggle(launchAtLoginToggle, 'launchAtLogin');
+    bindPrefToggle(hwAccelToggle, 'hardwareAcceleration');
+
+    if (spellSelect) {
+      spellSelect.onchange = async () => {
+        if (window.electronAPI?.saveDesktopPrefs) {
+          const langs = spellSelect.value.split(',');
+          await window.electronAPI.saveDesktopPrefs({ spellcheckLanguages: langs });
+          showToast(getI18n().tabs.desktop, getI18n().desktop.restartNotice, 'online');
+        }
+      };
+    }
+
+    if (openDataBtn) {
+      openDataBtn.onclick = () => {
+        if (window.electronAPI?.openUserData) window.electronAPI.openUserData();
+      };
+    }
+
+    const renderProfiles = () => {
+      if (!profilesListEl) return;
+      const tNow = getI18n();
+      const startupSet = new Set(Array.isArray(prefs?.openProfilesOnStart) ? prefs.openProfilesOnStart.map(String) : ['1']);
+
+      profilesListEl.innerHTML = currentProfiles.map((p) => `
+        <div class="rk-profile-edit-row" data-profile-id="${escapeHtml(p.id)}">
+          <span class="rk-profile-id-badge">${escapeHtml(p.id)}</span>
+          <input type="text" class="rk-text-input rk-profile-name-input" maxlength="40" value="${escapeHtml(p.name)}" placeholder="${escapeHtml(tNow.desktop.renamePlaceholder)}">
+          <label class="rk-hint" style="display:inline-flex; align-items:center; gap:4px; white-space:nowrap; cursor:pointer;">
+            <input type="checkbox" class="rk-profile-startup-chk" ${startupSet.has(String(p.id)) ? 'checked' : ''}>
+            <span>${escapeHtml(tNow.desktop.startupLabel)}</span>
+          </label>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-save-profile-name">${escapeHtml(tNow.desktop.saveBtn)}</button>
+          <button type="button" class="rk-btn-primary rk-btn-sm rk-open-profile-btn">${escapeHtml(tNow.desktop.openBtn)}</button>
+          <button type="button" class="rk-btn-secondary rk-btn-sm rk-reset-session-btn">${escapeHtml(tNow.desktop.resetSessionBtn)}</button>
+          ${String(p.id) !== '1'
+            ? `<button type="button" class="rk-btn-danger rk-btn-sm rk-remove-profile-btn">${escapeHtml(tNow.desktop.removeBtn)}</button>`
+            : ''}
+        </div>
+      `).join('');
+
+      profilesListEl.querySelectorAll('.rk-profile-edit-row').forEach((row) => {
+        const pId = row.dataset.profileId;
+        const nameInput = row.querySelector('.rk-profile-name-input');
+        const startupChk = row.querySelector('.rk-profile-startup-chk');
+
+        if (startupChk) {
+          startupChk.onchange = async () => {
+            if (!window.electronAPI?.saveDesktopPrefs) return;
+            const selected = Array.from(profilesListEl.querySelectorAll('.rk-profile-edit-row'))
+              .filter((r) => r.querySelector('.rk-profile-startup-chk')?.checked)
+              .map((r) => r.dataset.profileId);
+            const nextStartup = selected.length > 0 ? selected : ['1'];
+            const res = await window.electronAPI.saveDesktopPrefs({ openProfilesOnStart: nextStartup });
+            if (res?.prefs && prefs) {
+              prefs.openProfilesOnStart = res.prefs.openProfilesOnStart;
+            }
+            if (selected.length === 0) startupChk.checked = true;
+            showToast(getI18n().tabs.desktop, getI18n().desktop.restartNotice, 'online');
+          };
+        }
+
+        row.querySelector('.rk-save-profile-name').onclick = async () => {
+          if (!window.electronAPI?.renameProfile) return;
+          const res = await window.electronAPI.renameProfile(pId, nameInput.value);
+          if (res?.profiles) {
+            currentProfiles = res.profiles;
+            syncProfileHeaderUI();
+            rebrandWhatsAppUI();
+            showToast(getI18n().tabs.desktop, getI18n().desktop.renameSaved, 'online');
+          }
+        };
+        row.querySelector('.rk-open-profile-btn').onclick = () => {
+          if (window.electronAPI?.openProfile) window.electronAPI.openProfile(pId);
+        };
+        row.querySelector('.rk-reset-session-btn').onclick = async () => {
+          if (!window.electronAPI?.resetProfileSession) return;
+          const target = currentProfiles.find((p) => String(p.id) === String(pId));
+          const tRes = getI18n();
+          const ok = await showConfirmDialog(
+            tRes.desktop.resetSessionBtn,
+            tRes.desktop.resetSessionConfirm.replace('{name}', target?.name || pId),
+            { confirmLabel: tRes.desktop.resetSessionBtn, danger: true }
+          );
+          if (!ok) return;
+          const res = await window.electronAPI.resetProfileSession(pId);
+          if (res?.success) {
+            showToast(tRes.tabs.desktop, tRes.desktop.resetSessionToast, 'online');
+          }
+        };
+        const removeBtn = row.querySelector('.rk-remove-profile-btn');
+        if (removeBtn) {
+          removeBtn.onclick = async () => {
+            if (!window.electronAPI?.removeProfile) return;
+            const target = currentProfiles.find((p) => String(p.id) === String(pId));
+            const tDel = getI18n();
+            const ok = await showConfirmDialog(
+              tDel.desktop.profilesTitle,
+              tDel.desktop.removeConfirm.replace('{name}', target?.name || pId),
+              { confirmLabel: tDel.desktop.removeBtn, danger: true }
+            );
+            if (!ok) return;
+            const res = await window.electronAPI.removeProfile(pId);
+            if (res?.success && res.profiles) {
+              currentProfiles = res.profiles;
+              renderProfiles();
+              syncProfileHeaderUI();
+              showToast(tDel.tabs.desktop, tDel.desktop.removedToast, 'online');
+            }
+          };
+        }
+      });
+    };
+    renderProfiles();
+
+    if (addProfileBtn && addProfileInput) {
+      addProfileBtn.onclick = async () => {
+        if (!window.electronAPI?.addProfile) return;
+        const tNow = getI18n();
+        const res = await window.electronAPI.addProfile(addProfileInput.value.trim());
+        if (res?.success && res.profiles) {
+          currentProfiles = res.profiles;
+          addProfileInput.value = '';
+          renderProfiles();
+          syncProfileHeaderUI();
+          showToast(tNow.tabs.desktop, tNow.desktop.addProfileSuccess, 'online');
+        } else if (res?.error === 'MAX_PROFILES') {
+          showToast(tNow.tabs.desktop, tNow.desktop.addProfileMaxErr, 'warn');
+        }
+      };
+    }
+
+    backdrop.querySelector('#rkRunDiagBtn').onclick = () => {
+      const checks = collectDomDiagnostics();
+      const tNow = getI18n();
+      diagListEl.innerHTML = checks.map((c) => {
+        const label = c.count !== undefined ? `${c.key} (${c.count})` : c.key;
+        return `
+          <div class="rk-diag-row">
+            <span class="rk-diag-name">${escapeHtml(label)}</span>
+            <span class="rk-diag-status ${c.found ? 'ok' : 'miss'}">${escapeHtml(c.found ? tNow.desktop.diagOk : tNow.desktop.diagMissing)}</span>
+          </div>
+        `;
+      }).join('');
+      lastDiagReport = [
+        `XenoWA v${version} | Electron ${electronVer} | Chrome ${chromeVer} | Node ${nodeVer}`,
+        `Profile #${getActiveProfileId()} (${getProfileName()}) | Zoom ${Math.round(currentZoomFactor * 100)}%`,
+        ...checks.map((c) => `- ${c.key}: ${c.found ? 'OK' : 'NOT_VISIBLE'}${c.count !== undefined ? ` (${c.count})` : ''}`)
+      ].join('\n');
+      copyDiagBtn.disabled = false;
+    };
+
+    copyDiagBtn.onclick = async () => {
+      if (!lastDiagReport) return;
+      await copyToClipboard(lastDiagReport);
+      showToast(getI18n().tabs.desktop, getI18n().desktop.diagCopied, 'online');
+    };
+  }
+
+
+  // --- Module: 07-modal-and-init.js ---
+  // ========================================================
+  // Settings Modal Shell & Application Bootstrap
+  // ========================================================
+  function setLanguage(lang) {
+    if (lang !== 'id' && lang !== 'en') return;
+    if (currentLang === lang) return;
+
+    currentLang = lang;
+    try {
+      localStorage.setItem(LANG_KEY, lang);
+    } catch {
+      // Ignore storage errors
+    }
+
+    syncChatFilterLabels();
+    syncProfileHeaderUI();
+    rebrandWhatsAppUI();
+
+    const modal = document.getElementById('xenowaSettingsModal');
+    if (modal) {
+      const activeTabBtn = modal.querySelector('.rk-tab-button.active');
+      const activeTab = activeTabBtn ? activeTabBtn.dataset.tab : 'featuresTab';
+      const bodyEl = modal.querySelector('.rk-modal-body');
+      const scrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+      // Preserve live inputs across language switch
+      const preservedIds = [
+        'rkBlastNumbers', 'rkBlastMessage', 'rkBlastPresetName', 'rkCheckerInputNumbers',
+        'rkAutotextSearch', 'rkNotesSearch', 'rkExportSearch',
+        'rkNoteContactInput', 'rkNotePhoneInput', 'rkNoteTextInput',
+        'rkInputRuleKeyword', 'rkInputRuleReplyText', 'rkAutoReplyTestInput'
+      ];
+      const savedValues = {};
+      preservedIds.forEach((id) => {
+        const el = modal.querySelector(`#${id}`);
+        if (el && el.value) savedValues[id] = el.value;
+      });
+
+      modal.remove();
+      openSettingsModal(activeTab);
+
+      const newModal = document.getElementById('xenowaSettingsModal');
+      if (newModal) {
+        Object.entries(savedValues).forEach(([id, val]) => {
+          const el = newModal.querySelector(`#${id}`);
+          if (el) {
+            el.value = val;
+            el.dispatchEvent(new Event('input'));
+          }
+        });
+        const newBody = newModal.querySelector('.rk-modal-body');
+        if (newBody) newBody.scrollTop = scrollTop;
+      }
+    }
+  }
+
+  function updateModalTabBadges() {
+    const modal = document.getElementById('xenowaSettingsModal');
+    if (!modal) return;
+    const setBadge = (tabId, count) => {
+      const el = modal.querySelector(`[data-tab-badge="${tabId}"]`);
+      if (!el) return;
+      el.textContent = count > 0 ? String(count) : '';
+      el.style.display = count > 0 ? 'inline-flex' : 'none';
+    };
+    const setDot = (tabId, active) => {
+      const el = modal.querySelector(`[data-tab-dot="${tabId}"]`);
+      if (!el) return;
+      el.style.display = active ? 'inline-block' : 'none';
+    };
+    setBadge('autotextTab', (settings.quickReplies || []).length);
+    setBadge('notesTab', (settings.contactNotes || []).length);
+    setBadge('autoReplyTab', (settings.autoReplyRules || []).filter((r) => r.enabled).length);
+    setDot('blastTab', isBlastRunning);
+    setDot('checkerTab', isCheckerRunning);
+
+    const t = getI18n();
+    const arDot = modal.querySelector('#rkFooterArDot');
+    const arText = modal.querySelector('#rkFooterArText');
+    if (arDot) arDot.classList.toggle('on', Boolean(settings.enableAutoResponder));
+    if (arText) arText.textContent = settings.enableAutoResponder ? t.modal.autoReplyOn : t.modal.autoReplyOff;
+  }
+
+  function openCommandPalette() {
+    const existing = document.getElementById('xenowaPaletteBackdrop');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    if (isLocked) return;
+
+    const t = getI18n();
+    const commands = [
+      { id: 'tab_features', label: `${t.title} — ${t.tabs.general}`, keywords: 'features settings fitur', shortcut: 'Ctrl+Shift+S', run: () => openSettingsModal('featuresTab') },
+      { id: 'tab_autotext', label: t.tabs.autotext, keywords: 'quick reply template /', run: () => openSettingsModal('autotextTab') },
+      { id: 'tab_notes', label: `${t.tabs.notes} & ${t.notes.remindersTitle}`, keywords: 'crm catatan reminder follow up', run: () => openSettingsModal('notesTab') },
+      { id: 'tab_blast', label: t.tabs.blast, keywords: 'bulk sender broadcast massal', run: () => openSettingsModal('blastTab') },
+      { id: 'tab_checker', label: t.tabs.checker, keywords: 'verify check nomor', run: () => openSettingsModal('checkerTab') },
+      { id: 'tab_autoreply', label: t.tabs.autoReply, keywords: 'bot responder', run: () => openSettingsModal('autoReplyTab') },
+      { id: 'tab_export', label: t.tabs.export, keywords: 'csv vcard kontak grup', run: () => openSettingsModal('exportTab') },
+      { id: 'tab_desktop', label: t.tabs.desktop, keywords: 'profile zoom tray gpu', run: () => openSettingsModal('desktopTab') },
+      {
+        id: 'act_blur',
+        label: t.commandPalette.toggleBlur,
+        keywords: 'privacy sensor blur',
+        shortcut: 'Ctrl+Shift+B',
+        run: () => {
+          const next = !(settings.blurContacts || settings.blurMessages || settings.blurMedia);
+          settings.blurContacts = next;
+          settings.blurMessages = next;
+          settings.blurMedia = next;
+          saveSettings();
+        }
+      },
+      { id: 'act_lock', label: t.security.lockNow, keywords: 'pin security kunci', shortcut: 'Ctrl+Shift+L', run: () => lockApp() },
+      {
+        id: 'act_diag',
+        label: t.commandPalette.runDiagnostics,
+        keywords: 'dom selector health check',
+        run: () => {
+          openSettingsModal('desktopTab');
+          setTimeout(() => document.getElementById('rkRunDiagBtn')?.click(), 60);
+        }
+      },
+      ...currentProfiles.map((p) => ({
+        id: `prof_${p.id}`,
+        label: `${t.profiles.pillLabel} #${p.id}: ${p.name}`,
+        keywords: `account profile switch ${p.name}`,
+        run: () => { if (window.electronAPI?.openProfile) window.electronAPI.openProfile(p.id); }
+      }))
+    ];
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'xenowaPaletteBackdrop';
+    backdrop.className = 'rk-palette-backdrop';
+    backdrop.innerHTML = `
+      <div class="rk-palette-card" role="dialog" aria-modal="true">
+        <input type="text" class="rk-palette-input" id="rkPaletteInput" placeholder="${escapeHtml(t.commandPalette.placeholder)}" autocomplete="off">
+        <div class="rk-palette-list" id="rkPaletteList"></div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const input = backdrop.querySelector('#rkPaletteInput');
+    const listEl = backdrop.querySelector('#rkPaletteList');
+    let selected = 0;
+    let current = commands;
+
+    const close = () => {
+      window.removeEventListener('keydown', onKey);
+      backdrop.remove();
+    };
+
+    const executeSelected = () => {
+      const cmd = current[selected];
+      close();
+      if (cmd && typeof cmd.run === 'function') cmd.run();
+    };
+
+    const render = () => {
+      current = filterCommandItems(commands, input.value);
+      if (selected >= current.length) selected = Math.max(0, current.length - 1);
+      if (current.length === 0) {
+        listEl.innerHTML = `<div class="rk-empty-state">${escapeHtml(t.commandPalette.empty)}</div>`;
+        return;
+      }
+      listEl.innerHTML = current.map((c, idx) => `
+        <button type="button" class="rk-palette-item ${idx === selected ? 'selected' : ''}" data-idx="${idx}">
+          <span>${escapeHtml(c.label)}</span>
+          ${c.shortcut ? `<span class="rk-palette-shortcut">${escapeHtml(c.shortcut)}</span>` : ''}
+        </button>
+      `).join('');
+      listEl.querySelectorAll('.rk-palette-item').forEach((btn) => {
+        btn.onclick = () => {
+          selected = Number(btn.dataset.idx);
+          executeSelected();
+        };
+      });
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (current.length > 0) {
+          selected = (selected + 1) % current.length;
+          render();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (current.length > 0) {
+          selected = (selected - 1 + current.length) % current.length;
+          render();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        executeSelected();
+      }
+    };
+
+    input.oninput = () => { selected = 0; render(); };
+    backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+    window.addEventListener('keydown', onKey);
+    render();
+    setTimeout(() => input.focus(), 20);
+  }
+
+  function openSettingsModal(targetTabId = 'featuresTab') {
+    const existing = document.getElementById('xenowaSettingsModal');
+    if (existing) existing.remove();
+    hideBackgroundProgressPill();
+
+    const t = getI18n();
+    const backdrop = document.createElement('div');
+    backdrop.id = 'xenowaSettingsModal';
+    backdrop.className = 'rk-modal-backdrop';
+
+    const logoHtml = LOGO_SRC ? `<img src="${LOGO_SRC}" alt="XenoWA">` : '';
 
     backdrop.innerHTML = `
-      <div class="rk-vo-modal-card">
-        <div class="rk-vo-modal-header">
-          <div class="rk-vo-modal-title">${t.vo.modalTitle}</div>
-          <button class="rk-close-btn" id="rkCloseLightbox">✕</button>
+      <div class="rk-modal-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(t.title)}">
+        <div class="rk-modal-header">
+          <div class="rk-modal-title">
+            ${logoHtml}
+            <span>${escapeHtml(t.title)}</span>
+            <span class="rk-version-badge">v${escapeHtml(BOOTSTRAP.appVersion || '2.3.0')}</span>
+          </div>
+          <div class="xenowa-header-actions">
+            <button type="button" class="rk-icon-btn" id="rkHeaderLockBtn" title="${escapeHtml(t.modal.lockTooltip)}" aria-label="${escapeHtml(t.modal.lockTooltip)}">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
+            </button>
+            <div class="xenowa-lang-switch">
+              <button type="button" class="xenowa-lang-btn ${currentLang === 'id' ? 'active' : ''}" data-lang="id">ID</button>
+              <button type="button" class="xenowa-lang-btn ${currentLang === 'en' ? 'active' : ''}" data-lang="en">EN</button>
+            </div>
+            <button type="button" class="rk-close-btn" id="rkCloseModalBtn" aria-label="${escapeHtml(t.close)}">&times;</button>
+          </div>
         </div>
-        <div class="rk-vo-media-body">
-          ${isVideo
-            ? `<video src="${finalSrc}" controls autoplay class="rk-vo-media"></video>`
-            : `<img src="${finalSrc}" class="rk-vo-media" alt="View Once">`
-          }
+
+        <div class="rk-modal-tabs">
+          <button type="button" class="rk-tab-button ${targetTabId === 'featuresTab' ? 'active' : ''}" data-tab="featuresTab">${escapeHtml(t.tabs.general)}</button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'autotextTab' ? 'active' : ''}" data-tab="autotextTab">${escapeHtml(t.tabs.autotext)}<span class="rk-tab-badge" data-tab-badge="autotextTab"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'notesTab' ? 'active' : ''}" data-tab="notesTab">${escapeHtml(t.tabs.notes)}<span class="rk-tab-badge" data-tab-badge="notesTab"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'blastTab' ? 'active' : ''}" data-tab="blastTab">${escapeHtml(t.tabs.blast)}<span class="rk-tab-live-dot" data-tab-dot="blastTab" style="display:none;"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'checkerTab' ? 'active' : ''}" data-tab="checkerTab">${escapeHtml(t.tabs.checker)}<span class="rk-tab-live-dot" data-tab-dot="checkerTab" style="display:none;"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'autoReplyTab' ? 'active' : ''}" data-tab="autoReplyTab">${escapeHtml(t.tabs.autoReply)}<span class="rk-tab-badge" data-tab-badge="autoReplyTab"></span></button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'exportTab' ? 'active' : ''}" data-tab="exportTab">${escapeHtml(t.tabs.export)}</button>
+          <button type="button" class="rk-tab-button ${targetTabId === 'desktopTab' ? 'active' : ''}" data-tab="desktopTab">${escapeHtml(t.tabs.desktop)}</button>
         </div>
-        <div class="rk-vo-modal-actions">
-          <button class="rk-btn-secondary" id="rkCloseLightboxBtn">${t.vo.closeBtn}</button>
-          <button class="rk-btn-primary" id="rkSaveMediaBtn">${t.vo.saveBtn}</button>
+
+        <div class="rk-modal-body">
+          <!-- TAB 1: Features -->
+          <div class="rk-tab-pane ${targetTabId === 'featuresTab' ? 'active' : ''}" id="featuresTab">
+            <div class="xenowa-group-title">${escapeHtml(t.sections.directChat)}</div>
+            <div class="xenowa-direct-chat-box">
+              <input type="tel" id="rkDirectPhoneInput" class="xenowa-direct-chat-input" placeholder="${escapeHtml(t.directChat.placeholder)}">
+              <button type="button" class="xenowa-direct-chat-btn" id="rkStartDirectChatBtn">${escapeHtml(t.directChat.button)}</button>
+            </div>
+            <div id="rkRecentDirectChats" class="rk-recent-chips" style="display:none;"></div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.sections.privacySecurity)}</div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.blurContacts.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.blurContacts.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleBlurContacts" ${settings.blurContacts ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.blurMessages.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.blurMessages.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleBlurMessages" ${settings.blurMessages ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.blurMedia.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.blurMedia.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleBlurMedia" ${settings.blurMedia ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.security.autoLockTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.security.autoLockDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkTogglePinLock" ${settings.pinLockEnabled ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.security.idleLockTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.security.idleLockDesc)}</div>
+              </div>
+              <select id="rkSelectIdleLock" class="rk-select" style="width:140px;">
+                <option value="0" ${settings.idleLockMinutes === 0 ? 'selected' : ''}>${escapeHtml(t.security.idleDisabled)}</option>
+                ${[1, 5, 15, 30, 60].map((m) =>
+                  `<option value="${m}" ${settings.idleLockMinutes === m ? 'selected' : ''}>${escapeHtml(t.security.idleMinutes.replace('{min}', m))}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div style="display:flex; gap:8px; padding:4px 0 8px;">
+              <button type="button" class="rk-btn-secondary" id="rkConfigurePinBtn" style="flex:1;">${escapeHtml(t.security.changePin)}</button>
+              <button type="button" class="rk-btn-primary" id="rkLockNowBtn" style="flex:1;">${escapeHtml(t.security.lockNow)}</button>
+              <button type="button" class="rk-btn-danger" id="rkLockAllBtn" style="flex:1;">${escapeHtml(t.security.lockAll)}</button>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.sections.mediaTools)}</div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.storyDownload.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.storyDownload.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleStoryDownload" ${settings.enableStoryDownload ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.viewOnce.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.viewOnce.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleViewOnce" ${settings.unlockViewOnce ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.sections.productivity)}</div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.quickReplies.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.quickReplies.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleQuickReplies" ${settings.enableQuickReplies ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.voiceNotes.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.voiceNotes.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleVoiceNotes" ${settings.enhanceVoiceNotes ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.vnSpeed.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.vnSpeed.desc)}</div>
+              </div>
+              <select id="rkSelectVnSpeed" class="rk-select" style="width:110px;">
+                ${VALID_VN_SPEEDS.map((s) =>
+                  `<option value="${s}" ${Number(settings.defaultVnSpeed) === s ? 'selected' : ''}>${s}x</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.chatFilters.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.chatFilters.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleChatFilters" ${settings.enableChatFilters ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.syntaxHighlight.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.syntaxHighlight.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleSyntax" ${settings.enableSyntaxHighlight ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.features.countryCode.title)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.features.countryCode.desc)}</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <select id="rkSelectCountryPreset" class="rk-select" style="width:96px;">
+                  ${COUNTRY_CODE_PRESETS.map((c) =>
+                    `<option value="${escapeHtml(c.code)}" ${String(settings.defaultCountryCode) === c.code ? 'selected' : ''}>${escapeHtml(c.label)}</option>`
+                  ).join('')}
+                </select>
+                <input type="text" id="rkInputCountryCode" class="rk-text-input" maxlength="4" value="${escapeHtml(settings.defaultCountryCode)}" style="width:62px; text-align:center;">
+              </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.sections.backup)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.backup.desc)}</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="rk-btn-secondary" id="rkBackupSettingsBtn" style="flex:1;">${escapeHtml(t.backup.backupBtn)}</button>
+                <button type="button" class="rk-btn-secondary" id="rkMergeSettingsBtn" style="flex:1;">${escapeHtml(t.backup.mergeBtn)}</button>
+                <button type="button" class="rk-btn-secondary" id="rkRestoreSettingsBtn" style="flex:1;">${escapeHtml(t.backup.restoreBtn)}</button>
+              </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.sections.storage)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.storage.desc)}</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="rk-btn-secondary" id="rkClearCacheBtn" style="flex:1;">${escapeHtml(t.storage.clearBtn)}</button>
+                <button type="button" class="rk-btn-danger" id="rkResetAllSettingsBtn" style="flex:1;">${escapeHtml(t.desktop.resetAllSettingsBtn)}</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: Autotext -->
+          <div class="rk-tab-pane ${targetTabId === 'autotextTab' ? 'active' : ''}" id="autotextTab">
+            <div class="rk-card-row">
+              <div style="font-size:12.5px; color:var(--rk-text-secondary);">
+                ${escapeHtml(t.autotext.total)}: <strong id="rkAutotextCount" style="color:var(--rk-text-primary);">0</strong>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkImportAutotextBtn">${escapeHtml(t.autotext.importBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkExportAutotextBtn">${escapeHtml(t.autotext.exportBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkResetAutotextBtn">${escapeHtml(t.autotext.reset)}</button>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkAddNewAutotextBtn">${escapeHtml(t.autotext.addNew)}</button>
+              </div>
+            </div>
+            <input type="search" id="rkAutotextSearch" class="rk-text-input" placeholder="${escapeHtml(t.autotext.searchPlaceholder)}">
+            <div class="rk-autotext-editor-card" id="rkAutotextFormCard" style="display:none;">
+              <div style="font-weight:600; font-size:13.5px;" id="rkFormTitle">${escapeHtml(t.autotext.addTitle)}</div>
+              <input type="hidden" id="rkEditAutotextId">
+              <div class="rk-input-group">
+                <label for="rkInputTrigger">${escapeHtml(t.autotext.triggerLabel)}</label>
+                <input type="text" id="rkInputTrigger" class="rk-text-input" placeholder="/rek">
+              </div>
+              <div class="rk-input-group">
+                <label for="rkInputText">${escapeHtml(t.autotext.textLabel)}</label>
+                <textarea id="rkInputText" class="rk-text-input" style="height:76px; resize:vertical;"></textarea>
+                <div class="rk-hint">${escapeHtml(t.autotext.varsHint)}</div>
+              </div>
+              <div id="rkAutotextFormError" class="rk-form-error"></div>
+              <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="rk-btn-secondary" id="rkCancelAutotextBtn">${escapeHtml(t.autotext.cancel)}</button>
+                <button type="button" class="rk-btn-primary" id="rkSaveAutotextBtn">${escapeHtml(t.autotext.save)}</button>
+              </div>
+            </div>
+            <div class="rk-autotext-list" id="rkAutotextListContainer"></div>
+          </div>
+
+          <!-- TAB 3: Contact Notes (Mini Local CRM) -->
+          <div class="rk-tab-pane ${targetTabId === 'notesTab' ? 'active' : ''}" id="notesTab">
+            <div class="rk-card-row">
+              <div style="font-size:12.5px; color:var(--rk-text-secondary);">
+                ${escapeHtml(t.notes.total)}: <strong id="rkNotesCount" style="color:var(--rk-text-primary);">0</strong>
+              </div>
+              <div style="display:flex; gap:6px;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkUseActiveChatBtn">${escapeHtml(t.notes.useActiveChatBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkExportNotesCsvBtn">${escapeHtml(t.notes.exportCsvBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.notes.desc)}</div>
+              <input type="hidden" id="rkEditNoteId">
+              <div class="rk-grid-3">
+                <div class="rk-input-group">
+                  <label for="rkNoteContactInput">${escapeHtml(t.notes.contactLabel)}</label>
+                  <input type="text" id="rkNoteContactInput" class="rk-text-input" maxlength="100" placeholder="${escapeHtml(t.notes.contactPlaceholder)}">
+                </div>
+                <div class="rk-input-group">
+                  <label for="rkNotePhoneInput">${escapeHtml(t.notes.phoneLabel)}</label>
+                  <input type="tel" id="rkNotePhoneInput" class="rk-text-input" maxlength="20" placeholder="${escapeHtml(t.notes.phonePlaceholder)}">
+                </div>
+                <div class="rk-input-group">
+                  <label for="rkNoteTagSelect">${escapeHtml(t.notes.tagLabel)}</label>
+                  <select id="rkNoteTagSelect" class="rk-select">
+                    ${CONTACT_NOTE_TAGS.map((tag) =>
+                      `<option value="${escapeHtml(tag)}">${escapeHtml(t.notes.tags[tag] || tag)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+              </div>
+              <div class="rk-input-group">
+                <label for="rkNoteTextInput">${escapeHtml(t.notes.noteLabel)}</label>
+                <textarea id="rkNoteTextInput" class="rk-text-input" style="height:68px; resize:vertical;" maxlength="2000" placeholder="${escapeHtml(t.notes.notePlaceholder)}"></textarea>
+              </div>
+              <div id="rkNoteFormError" class="rk-form-error"></div>
+              <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="rk-btn-secondary" id="rkCancelNoteBtn" style="display:none;">${escapeHtml(t.cancel)}</button>
+                <button type="button" class="rk-btn-primary" id="rkSaveNoteBtn">${escapeHtml(t.notes.saveBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-grid-2">
+              <input type="search" id="rkNotesSearch" class="rk-text-input" placeholder="${escapeHtml(t.notes.searchPlaceholder)}">
+              <select id="rkNotesTagFilter" class="rk-select">
+                <option value="all">${escapeHtml(t.notes.filterAll)}</option>
+                ${CONTACT_NOTE_TAGS.map((tag) =>
+                  `<option value="${escapeHtml(tag)}">${escapeHtml(t.notes.tags[tag] || tag)}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div class="rk-notes-list" id="rkNotesList"></div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.notes.remindersTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.notes.remindersDesc)}</div>
+              <div class="rk-grid-3">
+                <input type="text" id="rkReminderTitleInput" class="rk-text-input" maxlength="120" placeholder="${escapeHtml(t.notes.reminderTitlePlaceholder)}">
+                <input type="tel" id="rkReminderPhoneInput" class="rk-text-input" maxlength="20" placeholder="${escapeHtml(t.notes.reminderPhonePlaceholder)}">
+                <input type="datetime-local" id="rkReminderDueInput" class="rk-text-input">
+              </div>
+              <div class="rk-quick-time-row">
+                <button type="button" class="rk-recent-chip rk-quick-time-chip" data-preset="15m">${escapeHtml(t.notes.quickIn15m)}</button>
+                <button type="button" class="rk-recent-chip rk-quick-time-chip" data-preset="1h">${escapeHtml(t.notes.quickIn1h)}</button>
+                <button type="button" class="rk-recent-chip rk-quick-time-chip" data-preset="3h">${escapeHtml(t.notes.quickIn3h)}</button>
+                <button type="button" class="rk-recent-chip rk-quick-time-chip" data-preset="tomorrow9">${escapeHtml(t.notes.quickTomorrow)}</button>
+              </div>
+              <div id="rkReminderFormError" class="rk-form-error"></div>
+              <div style="display:flex; justify-content:flex-end;">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkAddReminderBtn">${escapeHtml(t.notes.reminderAddBtn)}</button>
+              </div>
+              <div class="rk-notes-list" id="rkRemindersList" style="max-height:180px;"></div>
+            </div>
+          </div>
+
+          <!-- TAB 3: Bulk Sender -->
+          <div class="rk-tab-pane ${targetTabId === 'blastTab' ? 'active' : ''}" id="blastTab">
+            <div class="rk-blast-banner">
+              <div class="rk-blast-banner-title">${escapeHtml(t.blast.guardTitle)}</div>
+              <div class="rk-blast-banner-desc">${escapeHtml(t.blast.guardDesc)}</div>
+            </div>
+            <div class="rk-card">
+              <div class="rk-hint" style="font-weight:600; color:var(--rk-text-primary);">${escapeHtml(t.blast.presetsLabel)}</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <select id="rkBlastPresetSelect" class="rk-select" style="flex:2; min-width:140px;"></select>
+                <button type="button" class="rk-btn-danger rk-btn-sm" id="rkBlastDeletePresetBtn">${escapeHtml(t.blast.deletePresetBtn)}</button>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <input type="text" id="rkBlastPresetName" class="rk-text-input" maxlength="60" placeholder="${escapeHtml(t.blast.presetNamePlaceholder)}" style="flex:2; min-width:140px;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastSavePresetBtn">${escapeHtml(t.blast.savePresetBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-input-group">
+              <div class="rk-card-row">
+                <label for="rkBlastNumbers" style="margin:0;">${escapeHtml(t.blast.numbersLabel)}</label>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span class="rk-hint" id="rkBlastDetectedCount"></span>
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastImportBtn">${escapeHtml(t.blast.importFileBtn)}</button>
+                </div>
+              </div>
+              <textarea id="rkBlastNumbers" class="rk-text-input" style="height:92px; resize:vertical;" placeholder="${escapeHtml(t.blast.numbersPlaceholder)}"></textarea>
+            </div>
+            <div class="rk-input-group">
+              <div class="rk-card-row">
+                <label for="rkBlastMessage" style="margin:0;">${escapeHtml(t.blast.messageLabel)}</label>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkBlastPreviewBtn">${escapeHtml(t.blast.previewBtn)}</button>
+              </div>
+              <textarea id="rkBlastMessage" class="rk-text-input" style="height:88px; resize:vertical;" placeholder="${escapeHtml(t.blast.messagePlaceholder)}"></textarea>
+              <div class="rk-hint">${escapeHtml(t.blast.spintaxHint)}</div>
+              <div id="rkBlastPreviewBox" class="rk-preview-box" style="display:none;"></div>
+            </div>
+            <div class="rk-grid-2">
+              <div class="rk-input-group">
+                <label for="rkBlastMinDelay">${escapeHtml(t.blast.minDelay)}</label>
+                <input type="number" id="rkBlastMinDelay" class="rk-text-input" value="${escapeHtml(settings.blastMinDelay)}" min="2" max="120">
+              </div>
+              <div class="rk-input-group">
+                <label for="rkBlastMaxDelay">${escapeHtml(t.blast.maxDelay)}</label>
+                <input type="number" id="rkBlastMaxDelay" class="rk-text-input" value="${escapeHtml(settings.blastMaxDelay)}" min="3" max="300">
+              </div>
+            </div>
+            <div class="rk-stat-grid">
+              <div class="rk-stat-card"><div class="rk-stat-value ok" id="rkBlastStatSent">0</div><div class="rk-stat-label">${escapeHtml(t.blast.statSent)}</div></div>
+              <div class="rk-stat-card"><div class="rk-stat-value err" id="rkBlastStatFailed">0</div><div class="rk-stat-label">${escapeHtml(t.blast.statFailed)}</div></div>
+              <div class="rk-stat-card"><div class="rk-stat-value" id="rkBlastStatLeft">0</div><div class="rk-stat-label">${escapeHtml(t.blast.statRemaining)}</div></div>
+            </div>
+            <div class="rk-blast-status-box">
+              <div class="rk-blast-status-row">
+                <span id="rkBlastStatusText">${escapeHtml(t.blast.statusReady)}</span>
+                <span id="rkBlastProgressText">0 / 0 (0%)</span>
+              </div>
+              <div class="rk-progress-bar"><div class="rk-progress-fill" id="rkBlastProgressFill" style="width:0%;"></div></div>
+            </div>
+            <div class="rk-console-box" id="rkBlastConsole">
+              <div class="rk-console-line info">[${new Date().toLocaleTimeString()}] ${escapeHtml(t.blast.readyLog)}</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="rk-btn-primary" id="rkStartBlastBtn" style="flex:2;">${escapeHtml(t.blast.startBtn)}</button>
+              <button type="button" class="rk-btn-secondary" id="rkPauseBlastBtn" style="display:none; flex:1;">${escapeHtml(t.blast.pauseBtn)}</button>
+              <button type="button" class="rk-btn-danger" id="rkStopBlastBtn" style="display:none; flex:1;">${escapeHtml(t.blast.stopBtn)}</button>
+              <button type="button" class="rk-btn-secondary" id="rkBlastClearLogBtn">${escapeHtml(t.blast.clearLogBtn)}</button>
+              <button type="button" class="rk-btn-secondary" id="rkBlastExportReportBtn" disabled>${escapeHtml(t.blast.exportReportBtn)}</button>
+            </div>
+          </div>
+
+          <!-- TAB 4: Number Checker -->
+          <div class="rk-tab-pane ${targetTabId === 'checkerTab' ? 'active' : ''}" id="checkerTab">
+            <div class="rk-blast-banner">
+              <div class="rk-blast-banner-title">${escapeHtml(t.checker.title)}</div>
+              <div class="rk-blast-banner-desc">${escapeHtml(t.checker.desc)}</div>
+            </div>
+            <div class="rk-input-group">
+              <div class="rk-card-row">
+                <label for="rkCheckerInputNumbers" style="margin:0;">${escapeHtml(t.checker.inputLabel)}</label>
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span class="rk-hint" id="rkCheckerDetectedCount"></span>
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCheckerImportBtn">${escapeHtml(t.checker.importFileBtn)}</button>
+                </div>
+              </div>
+              <textarea id="rkCheckerInputNumbers" class="rk-text-input" style="height:88px; resize:vertical;" placeholder="${escapeHtml(t.checker.inputPlaceholder)}"></textarea>
+            </div>
+            <div class="rk-card-row">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <label for="rkCheckerDelay" class="rk-hint" style="margin:0;">${escapeHtml(t.checker.delayLabel)}:</label>
+                <input type="number" id="rkCheckerDelay" class="rk-text-input" value="${escapeHtml(settings.checkerDelay)}" min="1" max="30" style="width:70px;">
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="rk-btn-primary" id="rkStartCheckerBtn">${escapeHtml(t.checker.startBtn)}</button>
+                <button type="button" class="rk-btn-secondary" id="rkPauseCheckerBtn" style="display:none;">${escapeHtml(t.checker.pauseBtn)}</button>
+                <button type="button" class="rk-btn-danger" id="rkStopCheckerBtn" style="display:none;">${escapeHtml(t.checker.stopBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-blast-status-box">
+              <div class="rk-blast-status-row">
+                <span id="rkCheckerStatusText">${escapeHtml(t.checker.statusReady)}</span>
+                <span id="rkCheckerProgressText">0 / 0 (0%)</span>
+              </div>
+              <div class="rk-progress-bar"><div class="rk-progress-fill" id="rkCheckerProgressFill" style="width:0%;"></div></div>
+            </div>
+            <div class="rk-console-box" id="rkCheckerConsole" style="height:84px;">
+              <div class="rk-console-line info">[${new Date().toLocaleTimeString()}] ${escapeHtml(t.checker.statusReady)}</div>
+            </div>
+            <div class="rk-grid-3">
+              <div class="rk-checker-result-card">
+                <div class="rk-checker-card-header"><span>${escapeHtml(t.checker.validLabel)}</span><span class="rk-checker-badge valid" id="rkCheckerValidCountBadge">0</span></div>
+                <textarea id="rkCheckerValidOutput" class="rk-checker-result-textarea" readonly></textarea>
+                <div style="display:flex; gap:4px;">
+                  <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyValidBtn" style="flex:1;">${escapeHtml(t.checker.copyValidBtn)}</button>
+                  <button type="button" class="rk-btn-primary rk-btn-sm" id="rkSendValidToBlastBtn" style="flex:1;">${escapeHtml(t.checker.sendToBlastBtn)}</button>
+                </div>
+              </div>
+              <div class="rk-checker-result-card">
+                <div class="rk-checker-card-header"><span>${escapeHtml(t.checker.invalidLabel)}</span><span class="rk-checker-badge invalid" id="rkCheckerInvalidCountBadge">0</span></div>
+                <textarea id="rkCheckerInvalidOutput" class="rk-checker-result-textarea" readonly></textarea>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyInvalidBtn">${escapeHtml(t.checker.copyInvalidBtn)}</button>
+              </div>
+              <div class="rk-checker-result-card">
+                <div class="rk-checker-card-header"><span>${escapeHtml(t.checker.unknownLabel)}</span><span class="rk-checker-badge unknown" id="rkCheckerUnknownCountBadge">0</span></div>
+                <textarea id="rkCheckerUnknownOutput" class="rk-checker-result-textarea" readonly></textarea>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkExportCheckerCsvBtn">${escapeHtml(t.checker.exportCsvBtn)}</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: Auto-Responder -->
+          <div class="rk-tab-pane ${targetTabId === 'autoReplyTab' ? 'active' : ''}" id="autoReplyTab">
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.autoReply.enableSwitch)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.autoReply.desc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleAutoResponder" ${settings.enableAutoResponder ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.autoReply.ignoreGroupsTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.autoReply.ignoreGroupsDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleIgnoreGroups" ${settings.autoResponderIgnoreGroups ? 'checked' : ''}><span class="rk-slider"></span></label>
+            </div>
+            <div class="rk-card">
+              <div class="rk-card-row">
+                <div>
+                  <div class="xenowa-setting-name">${escapeHtml(t.autoReply.cooldownLabel)}</div>
+                  <div class="xenowa-setting-desc">${escapeHtml(t.autoReply.cooldownDesc)}</div>
+                </div>
+                <input type="number" id="rkAutoReplyCooldown" class="rk-text-input" value="${escapeHtml(settings.autoResponderCooldown)}" min="1" max="1440" style="width:76px; text-align:center;">
+              </div>
+            </div>
+            <div class="rk-autoreply-form">
+              <div style="font-weight:600; font-size:13px;">${escapeHtml(t.autoReply.addNewTitle)}</div>
+              <input type="hidden" id="rkEditRuleId">
+              <div class="rk-grid-2">
+                <div class="rk-input-group">
+                  <label for="rkInputRuleKeyword">${escapeHtml(t.autoReply.keywordLabel)}</label>
+                  <input type="text" id="rkInputRuleKeyword" class="rk-text-input" placeholder="${escapeHtml(t.autoReply.keywordPlaceholder)}">
+                </div>
+                <div class="rk-input-group">
+                  <label for="rkSelectRuleMatchType">${escapeHtml(t.autoReply.matchTypeLabel)}</label>
+                  <select id="rkSelectRuleMatchType" class="rk-select">
+                    <option value="contains">${escapeHtml(t.autoReply.matchContains)}</option>
+                    <option value="exact">${escapeHtml(t.autoReply.matchExact)}</option>
+                    <option value="startsWith">${escapeHtml(t.autoReply.matchStartsWith)}</option>
+                    <option value="word">${escapeHtml(t.autoReply.matchWord)}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="rk-input-group">
+                <label for="rkInputRuleReplyText">${escapeHtml(t.autoReply.replyTextLabel)}</label>
+                <textarea id="rkInputRuleReplyText" class="rk-text-input" style="height:68px; resize:vertical;" placeholder="${escapeHtml(t.autoReply.replyPlaceholder)}"></textarea>
+              </div>
+              <div id="rkAutoReplyFormError" class="rk-form-error"></div>
+              <div style="display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="rk-btn-secondary" id="rkCancelRuleBtn" style="display:none;">${escapeHtml(t.cancel)}</button>
+                <button type="button" class="rk-btn-primary" id="rkSaveRuleBtn">${escapeHtml(t.autoReply.saveRuleBtn)}</button>
+              </div>
+            </div>
+            <div class="rk-card">
+              <div style="font-size:12.5px; font-weight:600;">${escapeHtml(t.autoReply.testTitle)}</div>
+              <div style="display:flex; gap:8px;">
+                <input type="text" id="rkAutoReplyTestInput" class="rk-text-input" placeholder="${escapeHtml(t.autoReply.testPlaceholder)}">
+                <button type="button" class="rk-btn-secondary" id="rkAutoReplyTestBtn">${escapeHtml(t.autoReply.testBtn)}</button>
+              </div>
+              <div id="rkAutoReplyTestResult" class="rk-hint"></div>
+            </div>
+            <div class="xenowa-group-title">${escapeHtml(t.autoReply.activeRulesTitle)}</div>
+            <div class="rk-autoreply-list" id="rkAutoReplyListContainer"></div>
+          </div>
+
+          <!-- TAB 6: Export Contacts -->
+          <div class="rk-tab-pane ${targetTabId === 'exportTab' ? 'active' : ''}" id="exportTab">
+            <div class="rk-export-card">
+              <div class="rk-export-title">${escapeHtml(t.export.groupTitle)}</div>
+              <div class="rk-export-desc">${escapeHtml(t.export.groupDesc)}</div>
+              <button type="button" class="rk-btn-primary" id="rkFetchGroupMembersBtn" style="width:100%;">${escapeHtml(t.export.fetchGroupBtn)}</button>
+            </div>
+            <div class="rk-export-card">
+              <div class="rk-export-title">${escapeHtml(t.export.chatTitle)}</div>
+              <div class="rk-export-desc">${escapeHtml(t.export.chatDesc)}</div>
+              <button type="button" class="rk-btn-secondary" id="rkFetchChatContactsBtn" style="width:100%;">${escapeHtml(t.export.fetchChatsBtn)}</button>
+            </div>
+            <div id="rkExportResultsSection" class="rk-card" style="display:none;">
+              <div class="rk-card-row">
+                <div style="font-weight:600; font-size:13px;">${escapeHtml(t.export.resultsTitle)}</div>
+                <span id="rkExportCountBadge" class="rk-checker-badge valid">0</span>
+              </div>
+              <input type="search" id="rkExportSearch" class="rk-text-input" placeholder="${escapeHtml(t.export.searchPlaceholder)}">
+              <div class="rk-export-preview-box">
+                <table class="rk-export-preview-table">
+                  <thead>
+                    <tr>
+                      <th style="width:34px;">#</th>
+                      <th>${escapeHtml(t.export.tableColName)}</th>
+                      <th>${escapeHtml(t.export.tableColPhone)}</th>
+                      <th>${escapeHtml(t.export.tableColRole)}</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rkExportTableBody"></tbody>
+                </table>
+              </div>
+              <div class="rk-export-actions">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkDownloadCsvBtn">${escapeHtml(t.export.downloadCsvBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkDownloadTxtBtn">${escapeHtml(t.export.downloadTxtBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkDownloadVcfBtn">${escapeHtml(t.export.downloadVcfBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyExportBtn">${escapeHtml(t.export.copyBtn)}</button>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkExportToBlastBtn">${escapeHtml(t.export.sendToBlastBtn)}</button>
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkExportToCheckerBtn">${escapeHtml(t.export.sendToCheckerBtn)}</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 8: Desktop, Profiles & Diagnostics -->
+          <div class="rk-tab-pane ${targetTabId === 'desktopTab' ? 'active' : ''}" id="desktopTab">
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.title)}</div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.minimizeToTrayTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.minimizeToTrayDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleMinimizeToTray"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.nativeNotificationsTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.nativeNotificationsDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleNativeNotif"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.alwaysOnTopTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.alwaysOnTopDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleAlwaysOnTop"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.launchAtLoginTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.launchAtLoginDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleLaunchAtLogin"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.hwAccelTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.hwAccelDesc)}</div>
+              </div>
+              <label class="rk-switch"><input type="checkbox" id="rkToggleHwAccel"><span class="rk-slider"></span></label>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.zoomTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.zoomDesc)}</div>
+              </div>
+              <div class="rk-zoom-controls">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkZoomOutBtn">-</button>
+                <span class="rk-zoom-value" id="rkZoomValue">100%</span>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkZoomInBtn">+</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkZoomResetBtn">${escapeHtml(t.desktop.zoomReset)}</button>
+              </div>
+            </div>
+            <div class="xenowa-setting-item">
+              <div class="xenowa-setting-info">
+                <div class="xenowa-setting-name">${escapeHtml(t.desktop.spellcheckTitle)}</div>
+                <div class="xenowa-setting-desc">${escapeHtml(t.desktop.spellcheckDesc)}</div>
+              </div>
+              <select id="rkSelectSpellLang" class="rk-select" style="width:170px;">
+                <option value="id,en-US">Indonesia + English</option>
+                <option value="id">Indonesia</option>
+                <option value="en-US">English (US)</option>
+              </select>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.profilesTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.desktop.profilesDesc)}</div>
+              <div id="rkDesktopProfilesList"></div>
+              <div style="display:flex; gap:8px; margin-top:4px;">
+                <input type="text" id="rkAddProfileName" class="rk-text-input" maxlength="40" placeholder="${escapeHtml(t.desktop.addProfilePlaceholder)}">
+                <button type="button" class="rk-btn-primary rk-btn-sm" id="rkAddProfileBtn">${escapeHtml(t.desktop.addProfileBtn)}</button>
+              </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.shortcutsTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-shortcut-list">
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutSettings)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutPalette)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutLock)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutBlur)}</div>
+                <div class="rk-shortcut-item">${escapeHtml(t.desktop.shortcutZoom)}</div>
+              </div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.diagnosticsTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-hint">${escapeHtml(t.desktop.diagnosticsDesc)}</div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkRunDiagBtn">${escapeHtml(t.desktop.runDiagnosticsBtn)}</button>
+                <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkCopyDiagBtn" disabled>${escapeHtml(t.desktop.copyDiagnosticsBtn)}</button>
+              </div>
+              <div id="rkDiagnosticsList" class="rk-diag-list"></div>
+            </div>
+
+            <div class="xenowa-group-title">${escapeHtml(t.desktop.aboutTitle)}</div>
+            <div class="rk-card">
+              <div class="rk-info-grid" id="rkDesktopInfoGrid"></div>
+              <button type="button" class="rk-btn-secondary" id="rkOpenUserDataBtn">${escapeHtml(t.desktop.openDataBtn)}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rk-modal-footer">
+          <div class="rk-footer-group">
+            <span>${escapeHtml(t.profiles.pillLabel)} #${escapeHtml(getActiveProfileId())} · ${escapeHtml(getProfileName())}</span>
+            <span class="rk-status-indicator">
+              <span class="rk-status-dot ${settings.enableAutoResponder ? 'on' : ''}" id="rkFooterArDot"></span>
+              <span id="rkFooterArText">${escapeHtml(settings.enableAutoResponder ? t.modal.autoReplyOn : t.modal.autoReplyOff)}</span>
+            </span>
+          </div>
+          <div class="rk-footer-group">
+            <span class="rk-hint">Ctrl+Shift+K</span>
+            <button type="button" class="rk-footer-link" id="rkFooterDiagBtn">${escapeHtml(t.modal.diagnosticsLink)}</button>
+          </div>
         </div>
       </div>
     `;
 
     document.body.appendChild(backdrop);
 
-    const close = () => backdrop.remove();
-    backdrop.querySelector('#rkCloseLightbox').onclick = close;
-    backdrop.querySelector('#rkCloseLightboxBtn').onclick = close;
-    backdrop.onclick = (e) => {
-      if (e.target === backdrop) close();
-    };
-
-    backdrop.querySelector('#rkSaveMediaBtn').onclick = () => {
-      const a = document.createElement('a');
-      a.href = finalSrc;
-      a.download = `view_once_${Date.now()}.${isVideo ? 'mp4' : 'jpg'}`;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => a.remove(), 1000);
-    };
-  }
-
-  // ========================================================
-  // Code Syntax Highlighter
-  // ========================================================
-  function highlightCodeBlocks() {
-    if (!settings.enableSyntaxHighlight) return;
-
-    document.querySelectorAll('code, pre').forEach(el => {
-      if (el.dataset.rkHighlighted) return;
-      el.dataset.rkHighlighted = 'true';
-      el.classList.add('rk-code-block');
-      el.innerHTML = applySyntaxColoring(el.innerText || el.textContent);
-    });
-  }
-
-  function applySyntaxColoring(code) {
-    return escapeHtml(code)
-      .replace(/(\/\/[^\n]*)/g, '<span class="rk-hl-comment">$1</span>')
-      .replace(/(["'`].*?["'`])/g, '<span class="rk-hl-string">$1</span>')
-      .replace(/\b(const|let|var|function|return|if|else|for|while|import|export|class|def|async|await|try|catch|new)\b/g, '<span class="rk-hl-keyword">$1</span>')
-      .replace(/\b(\d+)\b/g, '<span class="rk-hl-number">$1</span>');
-  }
-
-  // ========================================================
-  // Lock Screen & PIN
-  // ========================================================
-  function lockApp() {
-    if (isLocked || document.getElementById('xenowaLockScreen')) return;
-    isLocked = true;
-    enteredPin = '';
-
-    const t = getI18n();
-    const lock = document.createElement('div');
-    lock.id = 'xenowaLockScreen';
-    lock.className = 'rk-lock-screen';
-
-    lock.innerHTML = `
-      <div class="rk-lock-icon-circle">
-        <svg viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg>
-      </div>
-      <div class="rk-lock-title">${t.lock.title}</div>
-      <div class="rk-lock-subtitle">${t.lock.subtitle}</div>
-      <div class="rk-pin-dots">
-        <div class="rk-pin-dot" id="rkPinDot0"></div>
-        <div class="rk-pin-dot" id="rkPinDot1"></div>
-        <div class="rk-pin-dot" id="rkPinDot2"></div>
-        <div class="rk-pin-dot" id="rkPinDot3"></div>
-      </div>
-      <div class="rk-keypad">
-        <button class="rk-key-btn" data-key="1">1</button>
-        <button class="rk-key-btn" data-key="2">2</button>
-        <button class="rk-key-btn" data-key="3">3</button>
-        <button class="rk-key-btn" data-key="4">4</button>
-        <button class="rk-key-btn" data-key="5">5</button>
-        <button class="rk-key-btn" data-key="6">6</button>
-        <button class="rk-key-btn" data-key="7">7</button>
-        <button class="rk-key-btn" data-key="8">8</button>
-        <button class="rk-key-btn" data-key="9">9</button>
-        <button class="rk-key-btn" data-key="C" style="color:#ea4335;">C</button>
-        <button class="rk-key-btn" data-key="0">0</button>
-        <button class="rk-key-btn" data-key="OK" style="color:var(--rk-emerald); font-size:15px; font-weight:700;">OK</button>
-      </div>
-    `;
-
-    document.body.appendChild(lock);
-
-    const updateDots = () => {
-      for (let i = 0; i < 4; i++) {
-        const dot = document.getElementById(`rkPinDot${i}`);
-        if (dot) dot.classList.toggle('filled', i < enteredPin.length);
+    const closeModal = () => {
+      window.removeEventListener('keydown', onModalEsc);
+      backdrop.remove();
+      if (typeof activePillRefresher === 'function') {
+        activePillRefresher();
       }
     };
-
-    const verifyPin = () => {
-      const correct = settings.pinCode || '7777';
-      if (enteredPin === correct) {
-        isLocked = false;
-        window.removeEventListener('keydown', keyListener);
-        lock.remove();
-      } else {
-        enteredPin = '';
-        updateDots();
-        const subtitle = lock.querySelector('.rk-lock-subtitle');
-        if (subtitle) {
-          subtitle.textContent = t.lock.error;
-          subtitle.style.color = '#ea4335';
-          setTimeout(() => {
-            if (isLocked && subtitle) {
-              subtitle.textContent = t.lock.subtitle;
-              subtitle.style.color = '';
-            }
-          }, 1500);
-        }
+    const onModalEsc = (e) => {
+      if (e.key === 'Escape' && !document.getElementById('xenowaChangePinModal')) {
+        closeModal();
       }
     };
+    window.addEventListener('keydown', onModalEsc);
 
-    const handleDigit = (digit) => {
-      if (digit === 'C') {
-        enteredPin = '';
-      } else if (digit === 'BACK') {
-        enteredPin = enteredPin.slice(0, -1);
-      } else if (digit === 'OK') {
-        verifyPin();
-        return;
-      } else if (/^\d$/.test(digit)) {
-        if (enteredPin.length < 4) {
-          enteredPin += digit;
-        }
-      }
-      updateDots();
-      if (enteredPin.length === 4) {
-        setTimeout(verifyPin, 120);
-      }
-    };
-
-    lock.querySelectorAll('.rk-key-btn').forEach(btn => {
-      btn.onclick = () => handleDigit(btn.dataset.key);
-    });
-
-    const keyListener = (e) => {
-      if (!isLocked) {
-        window.removeEventListener('keydown', keyListener);
-        return;
-      }
-      if (e.key >= '0' && e.key <= '9') {
-        handleDigit(e.key);
-      } else if (e.key === 'Backspace') {
-        handleDigit('BACK');
-      } else if (e.key.toLowerCase() === 'c' || e.key === 'Escape') {
-        handleDigit('C');
-      } else if (e.key === 'Enter') {
-        verifyPin();
-      }
-    };
-    window.addEventListener('keydown', keyListener);
-  }
-
-  // Ctrl+Shift+L Quick Lock
-  window.addEventListener('keydown', (e) => {
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') {
-      e.preventDefault();
+    backdrop.querySelector('#rkCloseModalBtn').onclick = closeModal;
+    backdrop.querySelector('#rkHeaderLockBtn').onclick = () => {
+      closeModal();
       lockApp();
-    }
-  });
+    };
+    backdrop.querySelector('#rkFooterDiagBtn').onclick = () => {
+      backdrop.querySelector('.rk-tab-button[data-tab="desktopTab"]')?.click();
+      setTimeout(() => backdrop.querySelector('#rkRunDiagBtn')?.click(), 40);
+    };
+    backdrop.onclick = (e) => {
+      if (e.target === backdrop) closeModal();
+    };
 
-  if (window.electronAPI && window.electronAPI.onTriggerPanic) {
-    window.electronAPI.onTriggerPanic(() => lockApp());
-  }
+    backdrop.querySelectorAll('.rk-tab-button').forEach((btn) => {
+      btn.onclick = () => {
+        backdrop.querySelectorAll('.rk-tab-button').forEach((b) => b.classList.remove('active'));
+        backdrop.querySelectorAll('.rk-tab-pane').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        const target = backdrop.querySelector(`#${btn.dataset.tab}`);
+        if (target) target.classList.add('active');
+      };
+    });
 
-  // ========================================================
-  // XenoWA Branding Engine (In-Page Logo & Title Rebrand)
-  // ========================================================
-  const XENOWA_LOGO_B64 = "data:image/png;base64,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";
+    backdrop.querySelectorAll('.xenowa-lang-btn').forEach((btn) => {
+      btn.onclick = () => setLanguage(btn.dataset.lang);
+    });
 
-  function rebrandWhatsAppUI() {
-    const profileId = window.__XENOWA_PROFILE_ID || '1';
-    const profileName = profileId === '1' ? 'Akun 1' : (profileId === '2' ? 'Akun 2' : 'Akun 3');
+    const bindToggle = (selector, key, callback) => {
+      const el = backdrop.querySelector(selector);
+      if (!el) return;
+      el.onchange = (e) => {
+        settings[key] = e.target.checked;
+        saveSettings();
+        if (callback) callback(e.target.checked);
+      };
+    };
 
-    if (!document.title.includes('XenoWA')) {
-      const unreadMatch = document.title.match(/^\((\d+)\)/);
-      document.title = unreadMatch ? `(${unreadMatch[1]}) XenoWA - ${profileName}` : `XenoWA - ${profileName}`;
-    }
+    // Direct chat + Recent chips
+    const directBtn = backdrop.querySelector('#rkStartDirectChatBtn');
+    const directInput = backdrop.querySelector('#rkDirectPhoneInput');
+    const recentWrap = backdrop.querySelector('#rkRecentDirectChats');
 
-    try {
-      const links = document.querySelectorAll("link[rel*='icon']");
-      links.forEach(l => {
-        l.href = XENOWA_LOGO_B64;
+    const renderRecentChips = () => {
+      if (!recentWrap) return;
+      const list = Array.isArray(settings.recentDirectChats) ? settings.recentDirectChats : [];
+      if (list.length === 0) {
+        recentWrap.style.display = 'none';
+        recentWrap.innerHTML = '';
+        return;
+      }
+      const tNow = getI18n();
+      recentWrap.style.display = 'flex';
+      recentWrap.innerHTML = `
+        <span class="rk-hint">${escapeHtml(tNow.directChat.recentTitle)}</span>
+        ${list.map((p) => `<button type="button" class="rk-recent-chip" data-phone="${escapeHtml(p)}">+${escapeHtml(p)}</button>`).join('')}
+        <button type="button" class="rk-btn-secondary rk-btn-sm" id="rkClearRecentDirectBtn">${escapeHtml(tNow.directChat.clearRecent)}</button>
+      `;
+      recentWrap.querySelectorAll('.rk-recent-chip').forEach((chip) => {
+        chip.onclick = () => {
+          openChatForPhone(chip.dataset.phone, { recordRecent: true });
+          closeModal();
+        };
       });
-    } catch (e) {}
-  }
-
-  // Hook Document Title Descriptor
-  try {
-    const originalTitleDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'title') || {
-      get() { return document.getElementsByTagName('title')[0]?.innerText || ''; },
-      set(val) {
-        let t = document.getElementsByTagName('title')[0];
-        if (!t) {
-          t = document.createElement('title');
-          document.head.appendChild(t);
-        }
-        t.innerText = val;
+      const clearRecent = recentWrap.querySelector('#rkClearRecentDirectBtn');
+      if (clearRecent) {
+        clearRecent.onclick = () => {
+          settings.recentDirectChats = [];
+          saveSettings();
+          renderRecentChips();
+        };
       }
     };
-    Object.defineProperty(document, 'title', {
-      get() {
-        return originalTitleDescriptor.get.call(this);
-      },
-      set(val) {
-        const pId = window.__XENOWA_PROFILE_ID || '1';
-        const pName = pId === '1' ? 'Akun 1' : (pId === '2' ? 'Akun 2' : 'Akun 3');
-        let newTitle = `XenoWA - ${pName}`;
-        const unreadMatch = (val || '').match(/^\((\d+)\)/);
-        if (unreadMatch) {
-          newTitle = `(${unreadMatch[1]}) XenoWA - ${pName}`;
-        }
-        originalTitleDescriptor.set.call(this, newTitle);
+    renderRecentChips();
+
+    directBtn.onclick = () => {
+      const ok = openChatForPhone(directInput.value, { recordRecent: true });
+      if (!ok) {
+        showToast(t.sections.directChat, t.directChat.invalidNotice, 'warn');
+        return;
       }
+      closeModal();
+    };
+    directInput.onkeydown = (e) => {
+      if (e.key === 'Enter') directBtn.click();
+    };
+
+    // Feature toggles
+    bindToggle('#rkToggleBlurContacts', 'blurContacts');
+    bindToggle('#rkToggleBlurMessages', 'blurMessages');
+    bindToggle('#rkToggleBlurMedia', 'blurMedia');
+    bindToggle('#rkTogglePinLock', 'pinLockEnabled');
+    bindToggle('#rkToggleStoryDownload', 'enableStoryDownload', scanStoryViewer);
+    bindToggle('#rkToggleViewOnce', 'unlockViewOnce', scanViewOnceMessages);
+    bindToggle('#rkToggleQuickReplies', 'enableQuickReplies');
+    bindToggle('#rkToggleVoiceNotes', 'enhanceVoiceNotes', scanVoiceNotes);
+    bindToggle('#rkToggleChatFilters', 'enableChatFilters', () => {
+      injectChatFilterBar();
+      applyChatFilter(activeChatFilter);
     });
-  } catch (e) {}
+    bindToggle('#rkToggleSyntax', 'enableSyntaxHighlight', highlightCodeBlocks);
+    bindToggle('#rkToggleAutoResponder', 'enableAutoResponder');
+    bindToggle('#rkToggleIgnoreGroups', 'autoResponderIgnoreGroups');
+
+    backdrop.querySelector('#rkSelectIdleLock').onchange = (e) => {
+      settings.idleLockMinutes = clampNumber(e.target.value, 0, 240, 0);
+      saveSettings();
+      resetIdleTimer();
+    };
+
+    backdrop.querySelector('#rkSelectVnSpeed').onchange = (e) => {
+      const spd = Number(e.target.value);
+      if (VALID_VN_SPEEDS.includes(spd)) {
+        settings.defaultVnSpeed = spd;
+        saveSettings();
+      }
+    };
+
+    const countryPreset = backdrop.querySelector('#rkSelectCountryPreset');
+    const countryInput = backdrop.querySelector('#rkInputCountryCode');
+    if (countryPreset && countryInput) {
+      countryPreset.onchange = (e) => {
+        countryInput.value = e.target.value;
+        settings.defaultCountryCode = e.target.value;
+        saveSettings();
+      };
+      countryInput.onchange = (e) => {
+        const cc = e.target.value.replace(/\D/g, '').slice(0, 4) || '62';
+        e.target.value = cc;
+        settings.defaultCountryCode = cc;
+        if (COUNTRY_CODE_PRESETS.some((p) => p.code === cc)) {
+          countryPreset.value = cc;
+        }
+        saveSettings();
+      };
+    }
+
+    backdrop.querySelector('#rkConfigurePinBtn').onclick = openChangePinDialog;
+    backdrop.querySelector('#rkLockNowBtn').onclick = () => {
+      closeModal();
+      lockApp();
+    };
+    backdrop.querySelector('#rkLockAllBtn').onclick = () => {
+      closeModal();
+      if (window.electronAPI?.lockAll) window.electronAPI.lockAll();
+      else lockApp();
+    };
+
+    // Backup, Merge & Restore (validated via applyBackupPayload)
+    backdrop.querySelector('#rkBackupSettingsBtn').onclick = () => {
+      const payload = {
+        app: 'XenoWA',
+        version: BOOTSTRAP.appVersion || '2.1.0',
+        exportedAt: new Date().toISOString(),
+        language: currentLang,
+        settings
+      };
+      const dateStr = new Date().toISOString().split('T')[0];
+      downloadFile(JSON.stringify(payload, null, 2), `xenowa-backup-${dateStr}.json`, 'application/json');
+      showToast(t.backup.title, t.backup.backupToast, 'online');
+    };
+
+    const handleRestore = async (mode) => {
+      const raw = await pickTextFile('.json');
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || !parsed.settings) {
+          showToast(t.backup.title, t.backup.restoreError, 'error');
+          return;
+        }
+        settings = applyBackupPayload(settings, parsed.settings, mode, DEFAULT_SETTINGS);
+        saveSettings();
+        if (mode === 'replace' && (parsed.language === 'id' || parsed.language === 'en')) {
+          currentLang = parsed.language;
+          localStorage.setItem(LANG_KEY, currentLang);
+        }
+        showToast(t.backup.title, mode === 'merge' ? t.backup.mergeToast : t.backup.restoreToast, 'online');
+        closeModal();
+        openSettingsModal('featuresTab');
+      } catch {
+        showToast(t.backup.title, t.backup.restoreError, 'error');
+      }
+    };
+
+    backdrop.querySelector('#rkMergeSettingsBtn').onclick = () => handleRestore('merge');
+    backdrop.querySelector('#rkRestoreSettingsBtn').onclick = () => handleRestore('replace');
+
+    // Cache cleaner
+    backdrop.querySelector('#rkClearCacheBtn').onclick = async (e) => {
+      const btn = e.currentTarget;
+      const original = btn.textContent;
+      btn.textContent = t.storage.clearing;
+      btn.disabled = true;
+      try {
+        if (window.electronAPI?.clearCache) {
+          const res = await window.electronAPI.clearCache();
+          if (res && res.success === false) throw new Error(res.error || 'Error');
+        }
+        showToast(t.storage.title, t.storage.clearToast, 'online');
+      } catch {
+        showToast(t.storage.title, t.storage.clearError, 'error');
+      } finally {
+        btn.textContent = original;
+        btn.disabled = false;
+      }
+    };
+
+    backdrop.querySelector('#rkResetAllSettingsBtn').onclick = async () => {
+      const tNow = getI18n();
+      const confirmed = await showConfirmDialog(
+        tNow.desktop.resetAllSettingsBtn,
+        tNow.desktop.resetAllSettingsConfirm,
+        { confirmLabel: tNow.confirm, danger: true }
+      );
+      if (!confirmed) return;
+      settings = validateSettings({}, DEFAULT_SETTINGS);
+      saveSettings();
+      showToast('XenoWA', tNow.desktop.resetAllSettingsToast, 'online');
+      closeModal();
+      openSettingsModal('featuresTab');
+    };
+
+    initAutotextSuite(backdrop);
+    initNotesSuite(backdrop);
+    initBlastSuite(backdrop);
+    initCheckerSuite(backdrop);
+    initAutoReplySuite(backdrop);
+    initExportSuite(backdrop);
+    initDesktopSuite(backdrop);
+    updateModalTabBadges();
+  }
 
   // ========================================================
-  // Core Initializer
+  // Global Shortcuts, IPC Listeners & Debounced Observer
   // ========================================================
+  function runDomEnhancements() {
+    syncThemeWithWhatsApp();
+    injectHeaderButton();
+    injectChatFilterBar();
+    applyChatFilter(activeChatFilter);
+    scanStoryViewer();
+    scanVoiceNotes();
+    scanViewOnceMessages();
+    highlightCodeBlocks();
+    rebrandWhatsAppUI();
+  }
+
   function init() {
-    initIncognitoInterceptor();
+    if (window.__XENOWA_ENHANCER_INITIALIZED) return;
+    window.__XENOWA_ENHANCER_INITIALIZED = true;
+
     applyPrivacyClasses();
+    syncThemeWithWhatsApp();
+    installTitleHook();
     initQuickReplies();
-    observeStoryViewer();
-    observeVoiceNotes();
-    observeViewOnceMessages();
     initAutoResponderEngine();
+    initIdleAutoLock();
 
     if (settings.pinLockEnabled) {
       lockApp();
     }
 
-    setInterval(() => {
-      injectHeaderButton();
-      injectChatFilterBar();
-      highlightCodeBlocks();
-      rebrandWhatsAppUI();
-    }, 1000);
-  }
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        lockApp();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        const next = !(settings.blurContacts || settings.blurMessages || settings.blurMedia);
+        settings.blurContacts = next;
+        settings.blurMessages = next;
+        settings.blurMedia = next;
+        saveSettings();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (isLocked) return;
+        const existingModal = document.getElementById('xenowaSettingsModal');
+        if (existingModal) {
+          existingModal.remove();
+          if (typeof activePillRefresher === 'function') activePillRefresher();
+        } else {
+          openSettingsModal('featuresTab');
+        }
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCommandPalette();
+      }
+    });
 
-  function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    // Electron IPC subscriptions
+    if (window.electronAPI) {
+      if (window.electronAPI.onTriggerPanic) {
+        window.electronAPI.onTriggerPanic(() => lockApp());
+      }
+      if (window.electronAPI.onZoomChanged) {
+        window.electronAPI.onZoomChanged((zoomFactor) => {
+          currentZoomFactor = Number(zoomFactor) || 1.0;
+          const zoomEl = document.getElementById('rkZoomValue');
+          if (zoomEl) zoomEl.textContent = `${Math.round(currentZoomFactor * 100)}%`;
+        });
+      }
+      if (window.electronAPI.onProfilesUpdated) {
+        window.electronAPI.onProfilesUpdated((profiles) => {
+          if (Array.isArray(profiles) && profiles.length > 0) {
+            currentProfiles = profiles;
+            syncProfileHeaderUI();
+            rebrandWhatsAppUI();
+          }
+        });
+      }
+      if (window.electronAPI.onDownloadStatus) {
+        window.electronAPI.onDownloadStatus(({ fileName, state, savePath }) => {
+          const t = getI18n();
+          if (state === 'completed') {
+            showToast(t.download.completed, fileName, 'online', {
+              actionLabel: savePath ? t.download.showInFolder : '',
+              onAction: () => {
+                if (savePath && window.electronAPI?.showItemInFolder) {
+                  window.electronAPI.showItemInFolder(savePath);
+                }
+              }
+            });
+          } else if (state !== 'cancelled') {
+            showToast(t.download.failed, fileName, 'error');
+          }
+        });
+      }
+    }
+
+    // Debounced MutationObserver instead of heavy 1s polling
+    let rafTimer = null;
+    const domObserver = new MutationObserver(() => {
+      if (rafTimer) return;
+      rafTimer = setTimeout(() => {
+        rafTimer = null;
+        runDomEnhancements();
+      }, 280);
+    });
+    domObserver.observe(document.body, { childList: true, subtree: true });
+
+    // Local Desktop Reminder Checker (runs every 30s while app is open)
+    const checkDueReminders = () => {
+      const due = getDueReminders(settings.reminders, Date.now());
+      if (due.length === 0) return;
+      const t = getI18n();
+      let changed = false;
+      due.forEach((rem) => {
+        const target = (settings.reminders || []).find((r) => r.id === rem.id);
+        if (!target || target.fired) return;
+        target.fired = true;
+        changed = true;
+        showToast(t.notes.reminderDueTitle, rem.title, 'info', {
+          duration: 8000,
+          native: true,
+          actionLabel: rem.phone ? t.notes.reminderOpenChatBtn : '',
+          onAction: rem.phone ? () => openChatForPhone(rem.phone) : null
+        });
+      });
+      if (changed) saveSettings();
+    };
+    setInterval(checkDueReminders, 30000);
+    setTimeout(checkDueReminders, 5000);
+
+    // Light periodic fallback for delayed WhatsApp Web mounts
+    setInterval(runDomEnhancements, 4000);
+    runDomEnhancements();
   }
 
   if (document.readyState === 'loading') {
@@ -3321,4 +6502,5 @@
   } else {
     init();
   }
+
 })();
